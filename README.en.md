@@ -6,6 +6,8 @@ Turnout DNS (application name: `updns`) is a local DNS server for `OpenWrt`. Com
 
 On your OpenWrt network, updns can run as a standalone local DNS server or as the upstream DNS server of dnsmasq.
 
+## 🧩 Tech Stack
+
 | Technology                                                                                                                                                            | Purpose                                                                                                           |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](https://go.dev/)                                                                               | Backend language; compiles to a single executable implementing the DNS service, rule matching, and caching        |
@@ -29,9 +31,28 @@ On your OpenWrt network, updns can run as a standalone local DNS server or as th
 
 ## 🚀 Workflow
 
-**Client → updns → Rule matching → Local data / Cache / Upstream DNS (UDP · TCP · DoT · DoH) → nftset → Response**
+```mermaid
+graph TD
+    A([Client])
+    B([updns])
+    C{Rule Matching}
+    D([Local Data / Cache / Upstream DNS])
+    E([nftset · Optional])
+    F([Return Response])
 
-updns matches domain rules and processes blocking rules first, followed by hosts, local DHCP data, and valid cache entries. It then determines whether to forward the query to upstream DNS servers. If no rule matches and no fallback rule is configured, the entire upstream DNS list serves as the default rule's upstream group.
+    A --> B --> C --> D --> E --> F
+
+    style A fill:#E8F0FE,stroke:#4285F4,color:#174EA6
+    style B fill:#2459A2,stroke:#174078,color:#FFFFFF
+    style C fill:#FFF3CD,stroke:#E5A000,color:#805B00
+    style D fill:#E6F4EA,stroke:#34A853,color:#137333
+    style E fill:#F3E8FF,stroke:#A855F7,color:#6B21A8
+    style F fill:#E0F2FE,stroke:#0EA5E9,color:#075985
+```
+
+`updns` processes DNS requests according to **domain-matching rules**, prioritizing **blocking rules**, followed by `Hosts`, local `DHCP` records, and valid cache entries. Finally, it determines whether to forward queries to **upstream DNS servers** as needed. Resolution results can optionally be synchronized with `nftset` to update the corresponding `nftables` sets. Finally, the DNS response is returned to the client.
+
+**Resolution Fallback Mechanism**: If no rules match and no fallback rule is configured, the entire **upstream DNS list** is used as the default resolution source.
 
 ## 💻 DNS Auditing — CLI Output Example
 
@@ -46,7 +67,7 @@ root@OpenWrt:~# updns google.com
 │  Query Type   : A / AAAA
 │  Query Path   : Cache Hit
 │
-│  DNS RESULT
+│  DNS RESOLUTION
 │  ──────────────────────────────────────────────
 │  Matched Rule : US Access
 │  Upstream     : A=Google-DoH / AAAA=Google-DoH

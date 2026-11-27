@@ -422,6 +422,34 @@ func TestControlSocketQueryUsesRunningServiceCache(t *testing.T) {
 	if len(mixed) != 2 || !mixed[0].CacheHit || mixed[1].CacheHit {
 		t.Fatalf("control query did not preserve mixed A/AAAA cache paths: %#v", mixed)
 	}
+
+	for _, queryType := range []uint16{dns.TypeHTTPS, dns.TypeMX, dns.TypeTXT, 65400} {
+		for i := 0; i < 2; i++ {
+			results, err := queryControlSocket(srv.controlSocketPath, "example.com", queryType)
+			if err != nil || len(results) != 1 || results[0].QueryType != dns.Type(queryType).String() {
+				t.Fatalf("query %s: results %#v, error %v", dns.Type(queryType), results, err)
+			}
+			if queryType != 65400 && (len(results[0].AnswerRecords) != 1 || !strings.Contains(results[0].AnswerRecords[0], dns.Type(queryType).String())) {
+				t.Fatalf("query %s missing full answer: %#v", dns.Type(queryType), results[0])
+			}
+		}
+	}
+}
+
+func TestControlSocketUnavailableForMissingSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "updns-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(dir); err != nil {
+			t.Errorf("remove socket directory: %v", err)
+		}
+	})
+	_, err = queryControlSocket(filepath.Join(dir, "missing.sock"), "example.com", dns.TypeHTTPS)
+	if err == nil || !ControlSocketUnavailable(err) {
+		t.Fatalf("missing socket was not identified as unavailable: %v", err)
+	}
 }
 
 func TestStopRemovesCacheStatusFile(t *testing.T) {

@@ -130,6 +130,44 @@ func boolPointer(value bool) *bool {
 	return &value
 }
 
+func TestParseQueryType(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  uint16
+		ok    bool
+	}{
+		{"https", dns.TypeHTTPS, true},
+		{"AAAA", dns.TypeAAAA, true},
+		{"TYPE65400", 65400, true},
+		{"TYPE65", dns.TypeHTTPS, true},
+		{"AXFR", 0, false},
+		{"TYPE251", 0, false},
+		{"OPT", 0, false},
+		{"TYPE65536", 0, false},
+		{"TYPE", 0, false},
+		{"INVALID", 0, false},
+	} {
+		got, err := parseQueryType(test.input)
+		if (err == nil) != test.ok || (test.ok && got != test.want) {
+			t.Errorf("parseQueryType(%q) = %d, %v", test.input, got, err)
+		}
+	}
+}
+
+func TestWriteQueryOutputShowsSelectedTypeAndFullRecords(t *testing.T) {
+	var output bytes.Buffer
+	writeQueryOutput(&output, []*server.QueryResult{{
+		Domain: "example.com.", QueryType: "MX",
+		AnswerRecords: []string{"example.com.\t55\tIN\tMX\t10 mx.example.com."},
+	}})
+	text := output.String()
+	for _, want := range []string{"Query Type   : MX", "10 mx.example.com."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestRegisterUpstreamsKeepsEachUpstreamDistinct(t *testing.T) {
 	cfg := &config.Config{UpstreamDNS: []config.UpstreamDNS{
 		{Name: "local-resolv-1", Address: "10.0.0.1", Protocol: "udp"},

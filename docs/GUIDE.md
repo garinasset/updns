@@ -216,7 +216,7 @@ root@OpenWrt:~# updns google.com
 │  Query Type   : A / AAAA
 │  Query Path   : Cache Hit
 │
-│  DNS RESULT
+│  DNS RESOLUTION
 │  ──────────────────────────────────────────────
 │  Matched Rule : US Access
 │  Upstream     : A=Google-DoH / AAAA=Google-DoH
@@ -239,6 +239,7 @@ root@OpenWrt:~# updns google.com
 ```
 
 - 服务运行时，CLI 通过本机控制接口查询，使用服务的规则、缓存并显示 nftables 集合信息；服务未运行时会独立查询，不使用服务缓存。查询默认分别执行 A 和 AAAA 查询。
+- 使用 `updns <域名> <类型>` 查询指定 DNS 记录类型，支持 A、AAAA、HTTPS、MX、TXT、PTR 等普通类型，类型名不区分大小写；也可使用 `TYPE<编号>` 查询其他普通类型，例如 `updns example.com TYPE65400`。结果显示完整 DNS 记录；区域传送和协议特殊类型不支持。查询仍遵守规则并可能更新 nftables set。`updns -h` 和无参数显示帮助，`updns -v` 显示版本。
 - `Query Path` 的 `Local Answer` 表示直接来自本地 hosts/DHCP；`Cache Hit` 表示有效缓存；`Prefetch Hit` 表示等待并复用预取任务；`Upstream Query` 表示前台解析。`Upstream` 按类型分别显示，例如 `A=local-dhcp / AAAA=local-hosts`；无来源时显示 `(none)`。缓存命中显示缓存原来源，不表示本次访问了上游。本地 ANY 答复同时包含两种来源时显示 `local-hosts+local-dhcp`。
 - 查询失败时仍会输出完整报告：`Response` 显示 `ERROR`，并新增 `ERRORS` 分区，按查询类型给出规范化的简短原因（如 `Upstream timeout`、`Upstream connection refused`、`Upstream host unresolvable`、`Network not ready`、`No upstream configured`、`All upstreams failed`），命令以非 0 退出码结束。仅 A 或 AAAA 之一失败时，另一类结果照常显示，只要有一类成功退出码即为 0。
 - 边框使用终端实际列数，不限制最小或最大宽度；无法读取终端尺寸时使用 `COLUMNS`，仍不可用则使用 48 列。文本按 Unicode 显示宽度对齐、按完整字素换行，长值续行对齐值起点；窄终端改为字段名和值分行。极窄终端会缩减缩进，无法容纳的双列字素显示为 `?`。动态文本中的 ANSI 颜色/链接转义被移除，控制字符替换为空格。部分终端对 emoji 和歧义宽度字符的显示仍可能不同。

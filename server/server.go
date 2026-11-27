@@ -78,23 +78,24 @@ type nftSetManager interface {
 
 // QueryResult contains information about a DNS query result
 type QueryResult struct {
-	Domain       string          `json:"domain"`
-	QueryType    string          `json:"query_type"`
-	Answers      []string        `json:"answers"`
-	CacheHit     bool            `json:"cache_hit"`
-	PrefetchWait bool            `json:"prefetch_wait,omitempty"`
-	LocalAnswer  bool            `json:"local_answer,omitempty"`
-	MatchedRule  string          `json:"matched_rule"`
-	Action       string          `json:"action"`
-	IPv4NFTSets  []string        `json:"ipv4_nft_sets"`
-	IPv6NFTSets  []string        `json:"ipv6_nft_sets"`
-	IPv4InSets   map[string]bool `json:"ipv4_in_sets"`
-	IPv6InSets   map[string]bool `json:"ipv6_in_sets"`
-	UsedUpstream string          `json:"used_upstream"`
-	Records      []dns.RR        `json:"-"`
-	Authority    []dns.RR        `json:"-"`
-	Rcode        int             `json:"rcode"`
-	TTL          uint32          `json:"ttl"`
+	Domain        string          `json:"domain"`
+	QueryType     string          `json:"query_type"`
+	Answers       []string        `json:"answers"`
+	AnswerRecords []string        `json:"answer_records,omitempty"`
+	CacheHit      bool            `json:"cache_hit"`
+	PrefetchWait  bool            `json:"prefetch_wait,omitempty"`
+	LocalAnswer   bool            `json:"local_answer,omitempty"`
+	MatchedRule   string          `json:"matched_rule"`
+	Action        string          `json:"action"`
+	IPv4NFTSets   []string        `json:"ipv4_nft_sets"`
+	IPv6NFTSets   []string        `json:"ipv6_nft_sets"`
+	IPv4InSets    map[string]bool `json:"ipv4_in_sets"`
+	IPv6InSets    map[string]bool `json:"ipv6_in_sets"`
+	UsedUpstream  string          `json:"used_upstream"`
+	Records       []dns.RR        `json:"-"`
+	Authority     []dns.RR        `json:"-"`
+	Rcode         int             `json:"rcode"`
+	TTL           uint32          `json:"ttl"`
 	// Error is a short, normalized failure reason; set only when the query failed.
 	Error string `json:"error,omitempty"`
 	route string
@@ -576,7 +577,7 @@ func (s *Server) queryMetadata(domain string, queryType uint16) *QueryResult {
 func (s *Server) metadataFor(domain string, queryType uint16, route queryRoute) *QueryResult {
 	result := &QueryResult{
 		Domain:     domain,
-		QueryType:  dns.TypeToString[queryType],
+		QueryType:  dns.Type(queryType).String(),
 		Action:     "ipv4+ipv6",
 		IPv4InSets: make(map[string]bool),
 		IPv6InSets: make(map[string]bool),

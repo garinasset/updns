@@ -208,7 +208,7 @@ root@OpenWrt:~# updns google.com
 │  Query Type   : A / AAAA
 │  Query Path   : Cache Hit
 │
-│  DNS RESULT
+│  DNS RESOLUTION
 │  ──────────────────────────────────────────────
 │  Matched Rule : US Access
 │  Upstream     : A=Google-DoH / AAAA=Google-DoH
@@ -231,6 +231,7 @@ root@OpenWrt:~# updns google.com
 ```
 
 - With the service running, CLI queries its local control interface, using the service's rules/cache and reporting nftables membership. Without the service, CLI resolves independently without service cache. By default it performs separate A and AAAA queries.
+- Use `updns <domain> <type>` to query a specific DNS record type. Ordinary types such as A, AAAA, HTTPS, MX, TXT, and PTR are supported, and names are case-insensitive. Other ordinary types can be queried by number using `TYPE<number>`, for example `updns example.com TYPE65400`. Full DNS records are shown; zone transfers and protocol-specific types are unsupported. Queries still follow rules and can update nftables sets. `updns -h` and no arguments show help; `updns -v` shows the version.
 - `Local Answer` means hosts/DHCP data; `Cache Hit` means valid cache; `Prefetch Hit` means waiting for and reusing prefetch; `Upstream Query` means foreground resolution. `Upstream` reports each type separately, such as `A=local-dhcp / AAAA=local-hosts`, or `(none)` when absent. Cache hits show the cached origin, not a newly queried upstream. Local ANY answers combining both sources show `local-hosts+local-dhcp`.
 - Failures still produce a complete report: `Response` shows `ERROR`, with an `ERRORS` section listing short normalized reasons per type, such as `Upstream timeout`, `Upstream connection refused`, `Upstream host unresolvable`, `Network not ready`, `No upstream configured`, or `All upstreams failed`. The command exits nonzero when both types fail. If only A or AAAA fails, the other result still appears; any successful type makes the exit code 0.
 - Borders use the actual terminal column count, without minimum/maximum width limits. When terminal size cannot be read, `COLUMNS` is used, otherwise 48 columns. Text aligns by Unicode display width and wraps at whole grapheme boundaries, with continuations aligned to the value start. Narrow terminals put labels and values on separate lines. Extremely narrow terminals reduce indentation and replace unfit double-width graphemes with `?`. ANSI color/link escapes are removed from dynamic text, and control characters become spaces. Emoji and ambiguous-width characters can still differ between terminals.

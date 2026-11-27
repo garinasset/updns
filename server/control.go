@@ -17,8 +17,9 @@ import (
 const controlSocketPath = "/var/run/updns.sock"
 
 type controlRequest struct {
-	Domain string `json:"domain"`
-	Ping   bool   `json:"ping,omitempty"`
+	Domain string   `json:"domain"`
+	Ping   bool     `json:"ping,omitempty"`
+	Types  []uint16 `json:"types,omitempty"`
 }
 
 type controlResponse struct {
@@ -73,11 +74,11 @@ func listenControlSocket(path string) (net.Listener, error) {
 }
 
 // QueryRunningService queries the running updns instance over its local control socket.
-func QueryRunningService(domain string) ([]*QueryResult, error) {
-	return queryControlSocket(controlSocketPath, domain)
+func QueryRunningService(domain string, queryTypes ...uint16) ([]*QueryResult, error) {
+	return queryControlSocket(controlSocketPath, domain, queryTypes...)
 }
 
-func queryControlSocket(path, domain string) ([]*QueryResult, error) {
+func queryControlSocket(path, domain string, queryTypes ...uint16) ([]*QueryResult, error) {
 	conn, err := net.DialTimeout("unix", path, 300*time.Millisecond)
 	if err != nil {
 		return nil, err
@@ -87,7 +88,7 @@ func queryControlSocket(path, domain string) ([]*QueryResult, error) {
 		return nil, fmt.Errorf("set query deadline: %w", err)
 	}
 
-	if err := json.NewEncoder(conn).Encode(controlRequest{Domain: domain}); err != nil {
+	if err := json.NewEncoder(conn).Encode(controlRequest{Domain: domain, Types: queryTypes}); err != nil {
 		return nil, fmt.Errorf("send query to updns service: %w", err)
 	}
 
@@ -103,7 +104,7 @@ func queryControlSocket(path, domain string) ([]*QueryResult, error) {
 
 // ControlSocketUnavailable reports whether the service is not listening yet.
 func ControlSocketUnavailable(err error) bool {
-	return os.IsNotExist(err) || errors.Is(err, syscall.ECONNREFUSED)
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func (s *Server) serveControl() {
@@ -144,7 +145,7 @@ func (s *Server) handleControlConnection(conn net.Conn) {
 		return
 	}
 
-	results, err := s.QueryDomain(request.Domain)
+	results, err := s.QueryDomain(request.Domain, request.Types...)
 	if s.logQuery {
 		for _, result := range results {
 			logging.Infof("%s", FormatQueryLog("CLI", result, "", ""))
@@ -163,11 +164,14 @@ func writeControlResponse(conn net.Conn, response controlResponse) {
 	}
 }
 
-// QueryDomain queries A and AAAA records independently and preserves per-type metadata.
-func (s *Server) QueryDomain(domain string) ([]*QueryResult, error) {
-	results := make([]*QueryResult, 0, 2)
+// QueryDomain defaults to A and AAAA and preserves per-type metadata.
+func (s *Server) QueryDomain(domain string, queryTypes ...uint16) ([]*QueryResult, error) {
+	if len(queryTypes) == 0 {
+		queryTypes = []uint16{dns.TypeA, dns.TypeAAAA}
+	}
+	results := make([]*QueryResult, 0, len(queryTypes))
 	var queryErrors []error
-	for _, queryType := range []uint16{dns.TypeA, dns.TypeAAAA} {
+	for _, queryType := range queryTypes {
 		result, err := s.Query(domain, queryType)
 		if err != nil {
 			failed := result
@@ -177,8 +181,11 @@ func (s *Server) QueryDomain(domain string) ([]*QueryResult, error) {
 			failed.Rcode = dns.RcodeServerFailure
 			failed.Error = failureReason(err)
 			results = append(results, failed)
-			queryErrors = append(queryErrors, fmt.Errorf("%s query failed: %w", dns.TypeToString[queryType], err))
+			queryErrors = append(queryErrors, fmt.Errorf("%s query failed: %w", dns.Type(queryType), err))
 			continue
+		}
+		for _, record := range result.Records {
+			result.AnswerRecords = append(result.AnswerRecords, record.String())
 		}
 		results = append(results, result)
 	}

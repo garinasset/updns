@@ -22,15 +22,27 @@ import (
 )
 
 var (
-	configFile = flag.String("c", "/etc/config/updns", "Config file path")
-	action     = flag.String("action", "", "Action: start, stop, restart, reload, query")
-	domain     = flag.String("domain", "", "Domain to query (for query action)")
-	verbose    = flag.Bool("v", false, "Verbose output")
-	useSyslog  = flag.Bool("syslog", false, "Write logs to syslog with per-level priorities")
+	configFile  = flag.String("c", "/etc/config/updns", "Config file path")
+	action      = flag.String("action", "", "Action: start, stop, restart, reload, query")
+	domain      = flag.String("domain", "", "Domain to query (for query action)")
+	verbose     = flag.Bool("verbose", false, "Verbose output")
+	useSyslog   = flag.Bool("syslog", false, "Write logs to syslog with per-level priorities")
+	showVersion bool
+	Version     = "dev"
 )
 
 func main() {
+	flag.BoolVar(&showVersion, "v", false, "Show version")
+	flag.BoolVar(&showVersion, "version", false, "Show version")
+	flag.Usage = func() { printHelp(os.Stdout) }
 	flag.Parse()
+	if showVersion {
+		if flag.NArg() != 0 || *action != "" {
+			fatalf("version cannot be combined with a query or action")
+		}
+		fmt.Printf("updns %s\n", Version)
+		return
+	}
 
 	switch *action {
 	case "start":
@@ -48,21 +60,73 @@ func main() {
 		if *domain == "" {
 			fatalf("domain is required for query action")
 		}
+		if flag.NArg() != 0 {
+			fatalf("unexpected arguments for query action")
+		}
 		if !queryDomain(*domain) {
 			os.Exit(1)
 		}
 	case "status":
 		statusService()
-	default:
-		if flag.NArg() > 0 {
-			// If first argument looks like a domain, treat as query
-			if !queryDomain(flag.Arg(0)) {
-				os.Exit(1)
+	case "":
+		if flag.NArg() == 0 {
+			printHelp(os.Stdout)
+			return
+		}
+		if flag.NArg() > 2 {
+			fatalf("usage: updns <domain> [type]")
+		}
+		var queryTypes []uint16
+		if flag.NArg() == 2 {
+			queryType, err := parseQueryType(flag.Arg(1))
+			if err != nil {
+				fatalf("%v", err)
 			}
-		} else {
-			flag.PrintDefaults()
+			queryTypes = append(queryTypes, queryType)
+		}
+		if !queryDomain(flag.Arg(0), queryTypes...) {
+			os.Exit(1)
+		}
+	default:
+		fatalf("unknown action %q", *action)
+	}
+}
+
+func printHelp(out io.Writer) {
+	fmt.Fprint(out, `Usage:
+  updns <domain> [type]
+  updns [options]
+
+Options:
+  -h, --help
+        Show help
+  -v, --version
+        Show version
+
+Examples:
+  updns example.com
+  updns example.com HTTPS
+  updns example.com AAAA
+`)
+}
+
+func parseQueryType(value string) (uint16, error) {
+	name := strings.ToUpper(value)
+	queryType, ok := dns.StringToType[name]
+	if !ok && strings.HasPrefix(name, "TYPE") {
+		number, err := strconv.ParseUint(strings.TrimPrefix(name, "TYPE"), 10, 16)
+		if err == nil {
+			queryType, ok = uint16(number), true
 		}
 	}
+	if !ok {
+		return 0, fmt.Errorf("unknown DNS query type %q", value)
+	}
+	switch queryType {
+	case dns.TypeNone, dns.TypeOPT, dns.TypeTKEY, dns.TypeTSIG, dns.TypeIXFR, dns.TypeAXFR, dns.TypeMAILB, dns.TypeMAILA, dns.TypeReserved:
+		return 0, fmt.Errorf("DNS query type %s is not supported", dns.Type(queryType))
+	}
+	return queryType, nil
 }
 
 func startService() {
@@ -173,8 +237,11 @@ func statusService() {
 }
 
 // queryDomain prints the query report and reports whether any lookup succeeded.
-func queryDomain(domain string) bool {
-	results, err := server.QueryRunningService(domain)
+func queryDomain(domain string, queryTypes ...uint16) bool {
+	if _, ok := dns.IsDomainName(dns.Fqdn(domain)); !ok || strings.TrimSpace(domain) != domain || domain == "" {
+		fatalf("invalid domain %q", domain)
+	}
+	results, err := server.QueryRunningService(domain, queryTypes...)
 	if err != nil {
 		if !server.ControlSocketUnavailable(err) {
 			results = []*server.QueryResult{serviceFailure(domain, err)}
@@ -203,7 +270,7 @@ func queryDomain(domain string) bool {
 			}
 		}
 
-		results, err = srv.QueryDomain(domain)
+		results, err = srv.QueryDomain(domain, queryTypes...)
 		logStandaloneQueries(cfg.LogQuery && logLevelIncludesInfo(cfg.LogLevel), domain, results, err)
 	}
 
@@ -352,10 +419,14 @@ func writeQueryOutput(out io.Writer, results []*server.QueryResult) {
 
 	writeSection(out, "DOMAIN")
 	writeField(out, "Domain", domain)
-	writeField(out, "Query Type", "A / AAAA")
+	queryTypes := make([]string, 0, len(results))
+	for _, result := range results {
+		queryTypes = append(queryTypes, result.QueryType)
+	}
+	writeField(out, "Query Type", strings.Join(queryTypes, " / "))
 	writeField(out, "Query Path", queryPath(results))
 
-	writeSection(out, "DNS RESULT")
+	writeSection(out, "DNS RESOLUTION")
 	writeField(out, "Matched Rule", matchedRule(results))
 	writeField(out, "Upstream", upstreamByType(results))
 	writeField(out, "Action", displayAction(results[0].Action))
@@ -386,7 +457,11 @@ func writeQueryOutput(out io.Writer, results []*server.QueryResult) {
 	answers := make([]string, 0)
 	seenAnswers := make(map[string]bool)
 	for _, result := range results {
-		for _, answer := range result.Answers {
+		resultAnswers := result.Answers
+		if len(results) == 1 && result.QueryType != "Service" {
+			resultAnswers = result.AnswerRecords
+		}
+		for _, answer := range resultAnswers {
 			if answer == "" || seenAnswers[answer] {
 				continue
 			}
