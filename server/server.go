@@ -27,6 +27,7 @@ type Server struct {
 	upstreamMu        sync.RWMutex
 	resolver          *resolver.Resolver
 	cache             *cache.Cache
+	cacheTypes        map[uint16]struct{}
 	matcher           *rules.Matcher
 	nftMgr            nftSetManager
 	lookupIPs         func(context.Context, string) ([]net.IP, error)
@@ -129,7 +130,15 @@ func NewServer(cfg *config.Config) (*Server, error) {
 
 	// Initialize cache if enabled
 	if cfg.CacheEnabled {
+		if len(cfg.CacheRR) == 0 {
+			cancel()
+			return nil, errors.New("cache_rr must contain at least one type when caching is enabled")
+		}
 		s.cache = cache.NewCache(cfg.CacheSize)
+		s.cacheTypes = make(map[uint16]struct{}, len(cfg.CacheRR))
+		for _, rrtype := range cfg.CacheRR {
+			s.cacheTypes[rrtype] = struct{}{}
+		}
 	}
 
 	return s, nil
@@ -467,12 +476,13 @@ func (s *Server) queryFrom(domain string, queryType uint16, client string) (*Que
 func (s *Server) queryRouted(domain string, queryType uint16, client string, own *config.Rule) (*QueryResult, error) {
 	cacheKey := fmt.Sprintf("%s:%d", domain, queryType)
 	route := s.routeForRule(domain, own)
+	_, cacheableType := s.cacheTypes[queryType]
 	s.queryMu.Lock()
 	if err := s.ctx.Err(); err != nil {
 		s.queryMu.Unlock()
 		return nil, err
 	}
-	if s.cache != nil {
+	if s.cache != nil && cacheableType {
 		// An entry resolved under different routing (a service binding was
 		// added or expired) is a miss, so its addresses reach the current sets.
 		if entry, found := s.cache.GetForRoute(cacheKey, route.signature); found {
@@ -505,7 +515,7 @@ func (s *Server) queryRouted(domain string, queryType uint16, client string, own
 	if flight == nil {
 		var previous *cache.CacheEntry
 		var epoch uint64
-		if s.cache != nil {
+		if s.cache != nil && cacheableType {
 			previous, epoch = s.cache.Snapshot(cacheKey)
 			s.cache.Suspend(cacheKey)
 		}

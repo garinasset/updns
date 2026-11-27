@@ -53,7 +53,8 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 			err = errors.New("DNS resolution returned no result")
 		}
 		if s.flights[key] == flight {
-			if s.cache != nil {
+			_, cacheableType := s.cacheTypes[queryType]
+			if s.cache != nil && cacheableType {
 				var replacement *cache.CacheEntry
 				if err == nil && result != nil && result.TTL > 0 && !result.LocalAnswer && !isLocalAnswerAction(result.Action) {
 					now := time.Now()

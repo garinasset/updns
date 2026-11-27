@@ -7,7 +7,58 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/miekg/dns"
 )
+
+func TestCacheRRConfiguration(t *testing.T) {
+	tests := []struct {
+		name    string
+		options string
+		want    []uint16
+		invalid bool
+	}{
+		{name: "default", want: []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeCNAME, dns.TypeSRV, dns.TypeHTTPS, dns.TypeSVCB}},
+		{name: "selected and deduplicated", options: "list cache_rr 'a'\nlist cache_rr 'TXT'\nlist cache_rr '1'\n", want: []uint16{dns.TypeA, dns.TypeTXT}},
+		{name: "numeric types", options: "list cache_rr '65400'\nlist cache_rr 'TYPE65400'\nlist cache_rr 'ANY'\n", want: []uint16{65400, dns.TypeANY}},
+		{name: "empty enabled", options: "option cache_rr ''\n", invalid: true},
+		{name: "empty disabled", options: "option cache_enabled '0'\noption cache_rr ''\n", want: []uint16{}},
+		{name: "invalid name", options: "list cache_rr 'BOGUS'\n", invalid: true},
+		{name: "out of range", options: "list cache_rr 'TYPE65536'\n", invalid: true},
+		{name: "pseudo type", options: "list cache_rr 'AXFR'\n", invalid: true},
+		{name: "numeric pseudo type", options: "list cache_rr 'TYPE41'\n", invalid: true},
+		{name: "mixed empty", options: "list cache_rr 'A'\nlist cache_rr ''\n", invalid: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "updns")
+			content := "config updns 'general'\noption use_local_resolv '0'\n" + tt.options
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadFromUCI(path)
+			if tt.invalid {
+				if err == nil || !strings.Contains(err.Error(), "cache_rr") {
+					t.Fatalf("expected cache_rr error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cfg.CacheRR, tt.want) {
+				t.Fatalf("cache_rr = %v, want %v", cfg.CacheRR, tt.want)
+			}
+			if err := SaveToUCI(cfg, path); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := LoadFromUCI(path)
+			if err != nil || !reflect.DeepEqual(loaded.CacheRR, tt.want) {
+				t.Fatalf("round trip: config=%#v, error=%v", loaded, err)
+			}
+		})
+	}
+}
 
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()

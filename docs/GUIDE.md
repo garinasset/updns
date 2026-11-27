@@ -145,7 +145,13 @@ LuCI 界面的「启用缓存」开关用于启用或禁用 updns 缓存，对�
 
 LuCI 界面的「缓存大小」文本框, 用以配置 DNS 缓存的最大条目数, 对应配置文件 `cache_size` 字段, 默认值为 2048。
 
-#### 3.「主动预取」
+#### 3.「缓存 DNS 记录类型」
+
+`cache_rr` 是要缓存的 DNS 查询类型列表。默认选择 A、AAAA、CNAME、SRV、HTTPS 和 SVCB；字段不存在时也使用这些默认值。可选择其他类型或输入类型编号（如 `65400` 或 `TYPE65400`）。`ANY` 仅代表 ANY 查询类型，不表示所有类型。启用缓存时至少选择一种；显式空值或无效类型会导致配置报错。
+
+筛选按查询类型作用于整个响应，响应中的 CNAME 链等记录仍一起缓存。未选中的类型仍正常解析，并复用相同查询的在途任务，但不读取、写入或预取 DNS 缓存。缓存关闭时保留类型选择。
+
+#### 4.「主动预取」
 
 LuCI 界面的「主动预取」开关, 用以启用或禁用 DNS 条目的主动预取, 对应配置文件 `cache_prefetch` 字段, 默认启用。
 
@@ -283,6 +289,12 @@ config updns 'general'
     option query_strategy '2'
     option cache_enabled '1'
     option cache_size '2048'
+    list cache_rr 'A'
+    list cache_rr 'AAAA'
+    list cache_rr 'CNAME'
+    list cache_rr 'SRV'
+    list cache_rr 'HTTPS'
+    list cache_rr 'SVCB'
     option cache_prefetch '1'
     option log_query '0'
     option log_level 'info'
@@ -316,7 +328,7 @@ config rule 'example_rule'
 | 设置及端口 | `updns.general`：`enabled`、`port`、`use_local_resolv`、`local_resolv_file`、`query_strategy`                                         | 启停服务、监听端口、本地 resolver 和上游 DNS 选择策略                                                         |
 | 上游 DNS   | `updns.upstream`：`name`、`address`、`protocol`、`timeout`                                                                              | 管理 UDP/TCP/DoT/DoH 上游；可拖动调整自定义上游顺序，本地 resolver 自动生成项固定在顶部且不可编辑、删除或拖动 |
 | 域名列表   | `updns.domainlist`：`name`、`file`                                                                                                          | 上传或管理列表文件，供规则引用                                                                                |
-| 缓存       | `updns.general`：`cache_enabled`、`cache_size`、`cache_prefetch`                                                                          | 控制缓存、容量和主动预取                                                                                      |
+| 缓存       | `updns.general`：`cache_enabled`、`cache_size`、`cache_rr`、`cache_prefetch`                                                              | 控制缓存、容量、查询类型和主动预取                                                                            |
 | 日志       | `updns.general`：`log_query`、`log_level`                                                                                                   | 控制查询日志和日志级别                                                                                        |
 | 规则       | `updns.rule`：`name`、`domain_match`、`domain_lists`、`upstreams`、`action`、`ipv4_nftsets`、`ipv6_nftsets`、`add_upstream_ips` | 设置匹配条件、上游、返回类型及 nftables 处理                                                                  |
 

@@ -138,7 +138,13 @@ The **Enable Cache** switch corresponds to `cache_enabled` and defaults to enabl
 
 The **Cache Size** field corresponds to `cache_size` and limits the number of entries. The default is `2048`.
 
-#### 3. Cache Prefetch
+#### 3. Cache DNS Record Types
+
+`cache_rr` lists the DNS query types to cache. The default is A, AAAA, CNAME, SRV, HTTPS and SVCB, including when the field is absent. Other types and numeric type codes (such as `65400` or `TYPE65400`) can be selected. `ANY` means the ANY query type, not all types. When caching is enabled, at least one type is required; an explicitly empty value or invalid type is a configuration error.
+
+The selection applies to the whole response by query type, including any CNAME chain. Unselected types are still resolved and share concurrent in-flight queries, but do not read, write, or prefetch DNS cache entries. Disabling caching retains the selection.
+
+#### 4. Cache Prefetch
 
 The **Cache Prefetch** switch enables active prefetch, corresponds to `cache_prefetch`, and defaults to enabled.
 
@@ -275,6 +281,12 @@ config updns 'general'
     option query_strategy '2'
     option cache_enabled '1'
     option cache_size '2048'
+    list cache_rr 'A'
+    list cache_rr 'AAAA'
+    list cache_rr 'CNAME'
+    list cache_rr 'SRV'
+    list cache_rr 'HTTPS'
+    list cache_rr 'SVCB'
     option cache_prefetch '1'
     option log_query '0'
     option log_level 'info'
@@ -308,7 +320,7 @@ The entry is **Services → Turnout DNS**, at `/admin/services/updns`. The page 
 | Settings and Port | `updns.general`: `enabled`, `port`, `use_local_resolv`, `local_resolv_file`, `query_strategy`                                         | Service control, listening port, local resolvers, and upstream strategy                                                                             |
 | Upstream DNS      | `updns.upstream`: `name`, `address`, `protocol`, `timeout`                                                                              | Manage UDP/TCP/DoT/DoH upstreams; custom entries can be reordered, imported local entries stay at the top and cannot be edited, deleted, or dragged |
 | Domain Lists      | `updns.domainlist`: `name`, `file`                                                                                                          | Upload/manage files referenced by rules                                                                                                             |
-| Cache             | `updns.general`: `cache_enabled`, `cache_size`, `cache_prefetch`                                                                          | Cache enablement, capacity, and active prefetch                                                                                                     |
+| Cache             | `updns.general`: `cache_enabled`, `cache_size`, `cache_rr`, `cache_prefetch`                                                              | Cache enablement, capacity, query types, and active prefetch                                                                                        |
 | Logging           | `updns.general`: `log_query`, `log_level`                                                                                                   | Query logging and severity                                                                                                                          |
 | Rules             | `updns.rule`: `name`, `domain_match`, `domain_lists`, `upstreams`, `action`, `ipv4_nftsets`, `ipv6_nftsets`, `add_upstream_ips` | Matching, upstreams, return types, and nftables handling                                                                                            |
 

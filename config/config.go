@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/miekg/dns"
 )
 
 // Config holds the main configuration
@@ -32,6 +34,7 @@ type Config struct {
 	QueryStrategy   QueryStrategy
 	CacheEnabled    bool
 	CacheSize       int
+	CacheRR         []uint16
 	CachePrefetch   bool
 	LogQuery        bool
 	LogLevel        string
@@ -76,6 +79,7 @@ func DefaultConfig() *Config {
 		QueryStrategy:   StrategyConcurrent,
 		CacheEnabled:    true,
 		CacheSize:       2048,
+		CacheRR:         []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeCNAME, dns.TypeSRV, dns.TypeHTTPS, dns.TypeSVCB},
 		CachePrefetch:   true,
 		LogQuery:        false,
 		LogLevel:        "info",
@@ -133,6 +137,9 @@ func LoadFromUCI(configPath string) (*Config, error) {
 				cfg.CacheSize, err = parseIntOption(section, "cache_size", cfg.CacheSize)
 			}
 			if err == nil {
+				cfg.CacheRR, err = parseCacheRR(section, cfg.CacheRR)
+			}
+			if err == nil {
 				cfg.CachePrefetch, err = parseBoolOption(section, "cache_prefetch", cfg.CachePrefetch)
 			}
 			if err == nil {
@@ -147,6 +154,9 @@ func LoadFromUCI(configPath string) (*Config, error) {
 			}
 			if cfg.CacheSize < 1 {
 				return nil, fmt.Errorf("updns.general.cache_size must be greater than zero")
+			}
+			if cfg.CacheEnabled && len(cfg.CacheRR) == 0 {
+				return nil, fmt.Errorf("updns.general.cache_rr must contain at least one type when caching is enabled")
 			}
 		case "upstream":
 			timeout, parseErr := parseIntOption(section, "timeout", 5)
@@ -230,6 +240,17 @@ func SaveToUCI(cfg *Config, configPath string) error {
 	writeOption(&content, "query_strategy", string(cfg.QueryStrategy))
 	writeOption(&content, "cache_enabled", boolString(cfg.CacheEnabled))
 	writeOption(&content, "cache_size", strconv.Itoa(cfg.CacheSize))
+	if cfg.CacheRR != nil {
+		if len(cfg.CacheRR) == 0 {
+			writeOption(&content, "cache_rr", "")
+		} else {
+			values := make([]string, len(cfg.CacheRR))
+			for i, rrtype := range cfg.CacheRR {
+				values[i] = dns.Type(rrtype).String()
+			}
+			writeList(&content, "cache_rr", values)
+		}
+	}
 	writeOption(&content, "cache_prefetch", boolString(cfg.CachePrefetch))
 	writeOption(&content, "log_query", boolString(cfg.LogQuery))
 	writeOption(&content, "log_level", cfg.LogLevel)
@@ -416,6 +437,46 @@ func listOption(section uciSection, keys ...string) []string {
 		}
 	}
 	return values
+}
+
+func parseCacheRR(section uciSection, fallback []uint16) ([]uint16, error) {
+	list, hasList := section.lists["cache_rr"]
+	option, hasOption := section.options["cache_rr"]
+	if !hasList && !hasOption {
+		return fallback, nil
+	}
+	if hasList && hasOption {
+		return nil, fmt.Errorf("cache_rr cannot be both an option and a list")
+	}
+	if hasOption {
+		list = []string{option}
+	}
+	types := make([]uint16, 0, len(list))
+	seen := make(map[uint16]bool, len(list))
+	for _, value := range list {
+		name := strings.ToUpper(strings.TrimSpace(value))
+		if name == "" && len(list) == 1 {
+			continue
+		}
+		rrtype, ok := dns.StringToType[name]
+		if !ok {
+			number := strings.TrimPrefix(name, "TYPE")
+			n, err := strconv.ParseUint(number, 10, 16)
+			if err != nil || number == "" || n == 0 || n == 65535 {
+				return nil, fmt.Errorf("invalid cache_rr type %q", value)
+			}
+			rrtype = uint16(n)
+		}
+		switch rrtype {
+		case dns.TypeNone, dns.TypeOPT, dns.TypeTKEY, dns.TypeTSIG, dns.TypeIXFR, dns.TypeAXFR, dns.TypeMAILB, dns.TypeMAILA, dns.TypeReserved:
+			return nil, fmt.Errorf("invalid cache_rr type %q", value)
+		}
+		if !seen[rrtype] {
+			types = append(types, rrtype)
+			seen[rrtype] = true
+		}
+	}
+	return types, nil
 }
 
 func loadLocalResolvers(cfg *Config) (*Config, error) {

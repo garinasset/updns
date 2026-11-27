@@ -64,6 +64,117 @@ func writeFlightAnswer(t *testing.T, w dns.ResponseWriter, query *dns.Msg) {
 	}
 }
 
+func TestCacheRecordTypeSelection(t *testing.T) {
+	var calls atomic.Int32
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		calls.Add(1)
+		response := new(dns.Msg)
+		response.SetReply(query)
+		name := query.Question[0].Name
+		switch query.Question[0].Qtype {
+		case dns.TypeA:
+			response.Answer = []dns.RR{
+				&dns.CNAME{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "target.example."},
+				&dns.A{Hdr: dns.RR_Header{Name: "target.example.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.IPv4(192, 0, 2, 1)},
+			}
+		case dns.TypeTXT:
+			response.Answer = []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60}, Txt: []string{"test"}}}
+		}
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeTXT} {
+		first, err := srv.Query("selection.example.", qtype)
+		if err != nil || first.CacheHit {
+			t.Fatalf("first %s query: result=%#v error=%v", dns.Type(qtype), first, err)
+		}
+		second, err := srv.Query("selection.example.", qtype)
+		if err != nil || second.CacheHit != (qtype == dns.TypeA) {
+			t.Fatalf("second %s query: result=%#v error=%v", dns.Type(qtype), second, err)
+		}
+		if qtype == dns.TypeA && len(second.Records) != 2 {
+			t.Fatalf("cached CNAME chain missing: %#v", second.Records)
+		}
+	}
+	if calls.Load() != 3 || srv.cache.Size() != 1 {
+		t.Fatalf("upstream calls=%d cache size=%d", calls.Load(), srv.cache.Size())
+	}
+}
+
+func TestCacheRecordTypeSelectionFromConfig(t *testing.T) {
+	for _, selected := range []uint16{dns.TypeTXT, dns.TypeANY} {
+		t.Run(dns.Type(selected).String(), func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.CacheRR = []uint16{selected}
+			cfg.UpstreamDNS = []config.UpstreamDNS{{Name: "test", Protocol: "udp", Address: startTestUpstream(t), Timeout: 2}}
+			srv, err := NewServer(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Stop()
+			if err := srv.RegisterUpstream(&cfg.UpstreamDNS[0]); err != nil {
+				t.Fatal(err)
+			}
+			for _, qtype := range []uint16{dns.TypeA, dns.TypeTXT} {
+				if _, err := srv.Query("configured.example.", qtype); err != nil {
+					t.Fatal(err)
+				}
+				result, err := srv.Query("configured.example.", qtype)
+				if err != nil || result.CacheHit != (qtype == selected) {
+					t.Fatalf("type %s: result=%#v error=%v", dns.Type(qtype), result, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUnselectedTypeSharesInFlightQueryWithoutCaching(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		response := new(dns.Msg)
+		response.SetReply(query)
+		response.Answer = []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60}, Txt: []string{"test"}}}
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	results := make(chan error, 2)
+	go func() { _, err := srv.Query("shared.example.", dns.TypeTXT); results <- err }()
+	<-started
+	go func() { _, err := srv.Query("shared.example.", dns.TypeTXT); results <- err }()
+	select {
+	case err := <-results:
+		t.Fatalf("query returned before upstream response: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	for i := 0; i < 2; i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 1 || srv.cache.Size() != 0 {
+		t.Fatalf("upstream calls=%d cache size=%d", calls.Load(), srv.cache.Size())
+	}
+	srv.preloadCacheEntries()
+	if srv.preloading != 0 {
+		t.Fatal("unselected type entered cache prefetch")
+	}
+	if _, err := srv.Query("shared.example.", dns.TypeTXT); err != nil || calls.Load() != 2 {
+		t.Fatalf("subsequent query: calls=%d error=%v", calls.Load(), err)
+	}
+}
+
 func TestExpiredClientsSharePreloadAndReportWait(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

@@ -803,7 +803,7 @@ return view.extend({
 		var localResolvers = parseLocalResolvers(resolv.resolv, configuredUpstreams);
 		var nftResult = listNFTSets(data[3]);
 		var m = new form.Map('updns', _('Turnout DNS'),
-			_('Turnout DNS (application name: updns) is a local DNS server for OpenWrt. Compared with dnsmasq, it offers more flexible DNS routing and nftables set integration, along with DoT/DoH upstream support, ad blocking, and DNS auditing.'));
+			_('Turnout DNS (application name: updns) is a local DNS server for OpenWrt. Compared with dnsmasq, it offers more flexible DNS routing and nftables set integration, along with DoT/DoH upstream support, proactive prefetching, ad blocking, and DNS auditing.'));
 		var s, o, ipv4NFTOption, ipv6NFTOption;
 		var dynamicOptionRefreshers = [];
 
@@ -908,6 +908,42 @@ return view.extend({
 			_('Maximum number of DNS entries kept in the cache.'));
 		o.datatype = 'uinteger';
 		o.default = '2048';
+		o.depends('cache_enabled', '1');
+		o = s.option(form.MultiValue, 'cache_rr', _('Cache DNS Record Types'),
+			_('By default, updns caches A, AAAA, CNAME, SRV, HTTPS and SVCB DNS records. Select the query types to cache; unselected types are still resolved but are not cached.'));
+		var cacheRRTypes = [
+			'A', 'AAAA', 'AFSDB', 'AMTRELAY', 'ANY', 'APL', 'ATMA', 'AVC',
+			'CAA', 'CDNSKEY', 'CDS', 'CERT', 'CNAME', 'CSYNC', 'DHCID', 'DLV',
+			'DNAME', 'DNSKEY', 'DS', 'EID', 'EUI48', 'EUI64', 'GID', 'GPOS',
+			'HINFO', 'HIP', 'HTTPS', 'IPSECKEY', 'ISDN', 'KEY', 'KX',
+			'L32', 'L64', 'LOC', 'LP', 'MB', 'MD', 'MF',
+			'MG', 'MINFO', 'MR', 'MX', 'NAPTR', 'NID', 'NIMLOC', 'NINFO',
+			'NS', 'NSAP-PTR', 'NSEC', 'NSEC3', 'NSEC3PARAM', 'NULL', 'NXT',
+			'OPENPGPKEY', 'PTR', 'PX', 'RKEY', 'RP', 'RRSIG', 'RT',
+			'SIG', 'SMIMEA', 'SOA', 'SPF', 'SRV', 'SSHFP', 'SVCB', 'TA',
+			'TALINK', 'TLSA', 'TXT', 'UID', 'UINFO', 'UNSPEC',
+			'URI', 'X25', 'ZONEMD'
+		];
+		cacheRRTypes.forEach(function(type) { o.value(type); });
+		o.default = [ 'A', 'AAAA', 'CNAME', 'SRV', 'HTTPS', 'SVCB' ];
+		o.optional = false;
+		o.rmempty = false;
+		o.retain = true;
+		o.create = true;
+		o.validate = function(section_id, value) {
+			var values = String(value || '').trim().split(/\s+/);
+			var valid = values.every(function(value) {
+				var name = value.toUpperCase();
+				if (cacheRRTypes.indexOf(name) !== -1)
+					return true;
+				if (!/^(TYPE)?[0-9]+$/.test(name))
+					return false;
+				var number = Number(name.replace(/^TYPE/, ''));
+				return number >= 1 && number <= 65534 &&
+					[ 41, 249, 250, 251, 252, 253, 254 ].indexOf(number) === -1;
+			});
+			return valid ? true : _('Enter a supported DNS query type name or number.');
+		};
 		o.depends('cache_enabled', '1');
 		o = s.option(form.Flag, 'cache_prefetch', _('Cache Prefetch'),
 			_('Refresh cached records shortly before their TTL expires.'));

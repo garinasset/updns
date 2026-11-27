@@ -13,8 +13,8 @@ msgstr ""
 msgid "Turnout DNS"
 msgstr "道岔 DNS"
 
-msgid "Turnout DNS (application name: updns) is a local DNS server for OpenWrt. Compared with dnsmasq, it offers more flexible DNS routing and nftables set integration, along with DoT/DoH upstream support, ad blocking, and DNS auditing."
-msgstr "道岔 DNS（Turnout DNS，应用名：updns） 是一个 OpenWrt 上的本地 DNS 服务器，与 dnsmasq 不同的是，updns 提供了更灵活的 DNS 路由、 NFT set 联动，除此之外它还支持 DoT、DoH 且拥有强大的 广告拦截 和 DNS 审计 能力。"
+msgid "Turnout DNS (application name: updns) is a local DNS server for OpenWrt. Compared with dnsmasq, it offers more flexible DNS routing and nftables set integration, along with DoT/DoH upstream support, proactive prefetching, ad blocking, and DNS auditing."
+msgstr "道岔 DNS（Turnout DNS，应用名：updns）是一个 OpenWrt 上的本地 DNS 服务器。与 dnsmasq 不同，updns 提供更灵活的 DNS 路由和 NFT set 联动，支持 DoT、DoH，且拥有主动预取、广告拦截和 DNS 审计能力。"
 
 msgid "Running Status"
 msgstr "运行状态"
@@ -151,6 +151,15 @@ msgstr "缓存大小"
 
 msgid "Maximum number of DNS entries kept in the cache."
 msgstr "缓存中保留的 DNS 条目数量上限。"
+
+msgid "Cache DNS Record Types"
+msgstr "缓存 DNS 记录类型"
+
+msgid "By default, updns caches A, AAAA, CNAME, SRV, HTTPS and SVCB DNS records. Select the query types to cache; unselected types are still resolved but are not cached."
+msgstr "默认情况下，updns 缓存 A、AAAA、CNAME、SRV、HTTPS 和 SVCB 类型的 DNS 记录。此选项用于选择要缓存的查询类型；未选类型仍可正常解析，但不会缓存。"
+
+msgid "Enter a supported DNS query type name or number."
+msgstr "请输入受支持的 DNS 查询类型名称或编号。"
 
 msgid "Cache Prefetch"
 msgstr "主动预取"
