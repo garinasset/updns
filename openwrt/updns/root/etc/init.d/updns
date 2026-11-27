@@ -11,7 +11,8 @@ CONFIG_FILE=/etc/config/updns
 . /lib/functions.sh
 
 service_triggers() {
-	procd_add_reload_trigger "$CONFIG"
+	# Match ucitrack's command so procd coalesces both config-change triggers.
+	procd_add_config_trigger "config.change" "$CONFIG" /usr/libexec/updns-uci-reload
 }
 
 clear_service_state() {
