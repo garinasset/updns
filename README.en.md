@@ -54,7 +54,13 @@ graph TD
 
 **Resolution Fallback Mechanism**: If no rules match and no fallback rule is configured, the entire **upstream DNS list** is used as the default resolution source.
 
-## 💻 DNS Auditing — CLI Output Example
+## 💻 DNS Auditing
+
+### Audit A/AAAA Records
+
+```sh
+updns <domain>
+```
 
 ```text
 root@OpenWrt:~# updns google.com
@@ -87,6 +93,21 @@ root@OpenWrt:~# updns google.com
 │  • 2607:f8b0:4005:818::200e
 │
 ╰──────────────────────────────────────────────────╯
+```
+
+### Runtime Dashboard
+
+Use the interactive terminal interface to view the service status, DNS cache statistics, proactive prefetching status, and cache hit rankings in real time.
+
+```sh
+updns status
+```
+
+### Audit a Specific DNS Record Type
+
+```sh
+# For example, an MX record
+updns example.com MX
 ```
 
 ## 🖥️ LuCI Support

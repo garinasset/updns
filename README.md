@@ -54,7 +54,13 @@ graph TD
 
 **解析容错机制**：若未匹配任何规则且未配置兜底规则，则默认使用整个 **上游 DNS 列表** 进行解析。
 
-## 💻 DNS 审计 - CLI 输出示例
+## 💻 DNS 审计
+
+### 审计 A/AAAA 记录
+
+```sh
+updns <domain>
+```
 
 ```text
 root@OpenWrt:~# updns google.com
@@ -87,6 +93,21 @@ root@OpenWrt:~# updns google.com
 │  • 2607:f8b0:4005:818::200e
 │
 ╰──────────────────────────────────────────────────╯
+```
+
+### 运行时仪表盘
+
+通过交互式终端界面实时查看服务运行状态、DNS 缓存统计、主动预取状态及缓存命中排行。
+
+```sh
+updns status
+```
+
+### 审计指定类型的 DNS 记录
+
+```sh
+# 例如 MX 记录
+updns example.com MX
 ```
 
 ## 🖥️ LuCI 支持

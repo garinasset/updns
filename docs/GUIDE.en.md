@@ -62,8 +62,8 @@ The **Enable** switch starts or stops updns and corresponds to `general.enabled`
   - `restart` performs `stop` (stopping the process and clearing nftables sets), then `start`. The restarted process builds a new cache.
   - `reload` enables boot autostart and restarts when `general.enabled=1`; when it is `0`, it stops the service and disables boot autostart.
   - `stop` stops the process without changing `general.enabled` or boot autostart. The in-process cache disappears on exit, and the OS reclaims process memory. The sets referenced by the current configuration are then cleared.
-- Saving and applying in LuCI triggers `reload`.
-  - The service and ucitrack use the same configuration reload command, allowing procd to coalesce triggers for a single change instead of restarting twice. ucitrack also applies enable changes while the service is stopped.
+  - Saving and applying in LuCI triggers `reload`.
+    - The service and ucitrack use the same configuration reload command, allowing procd to coalesce triggers for a single change instead of restarting twice. ucitrack also applies enable changes while the service is stopped.
 
 #### 2. Port
 
