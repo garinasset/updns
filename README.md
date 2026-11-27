@@ -3,7 +3,7 @@
 **简体中文** | [English](./README.en.md)
 
 
-道岔 DNS（Turnout DNS，应用名：`updns`） 是一个`OpenWrt`上的本地 DNS 服务器，与`dnsmasq`不同的是，`updns`提供了更灵活的 DNS 路由、 `NFT set`联动，除此之外它还支持 `DoT`、`DoH` 且拥有强大的 `广告拦截` 和 `DNS 审计` 能力。
+道岔 DNS（Turnout DNS，应用名：`updns`） 是一个`OpenWrt`上的本地 DNS 服务器，与`dnsmasq`不同的是，`updns`提供了更灵活的 DNS 路由、 `NFT set`联动，除此之外它还支持 `DoT`、`DoH` 且拥有的 `主动预取`、 `广告拦截` 和 `DNS 审计` 能力。
 
 在你的`OpenWrt`网络，`updns`既可以被作为独立的本地 DNS 服务器，也可以被作为`dnsmasq`的上游。
 
@@ -88,7 +88,7 @@ root@OpenWrt:~# updns google.com
 
 ### 安装步骤
 
-以下操作适用于 OpenWrt 25.12：
+以下操作适用于 OpenWrt `25.12`：
 
 ```sh
 
@@ -102,8 +102,10 @@ sha256sum /tmp/updns-public.pem
 cp /tmp/updns-public.pem /etc/apk/keys/updns.pem
 
 # 配置软件源
+. /etc/openwrt_release
+RELEASE="${DISTRIB_RELEASE%.*}"
 ARCH="$(apk --print-arch)"
-echo "https://downloads.garinasset.com/updns/openwrt/25.12/${ARCH}/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
+echo "https://downloads.garinasset.com/updns/openwrt/${RELEASE}/${ARCH}/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
 
 # 更新软件源并安装软件包
 apk update

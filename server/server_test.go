@@ -1060,41 +1060,6 @@ func TestSequentialUpstreamsUseTheirOwnTimeouts(t *testing.T) {
 	}
 }
 
-func TestSVCBFailureCachedAsNoData(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.CacheEnabled = false
-	cfg.Rules = []config.Rule{{ID: "fallback", IgnoreDomainMatch: true, Upstreams: []string{"missing"}}}
-	srv, err := NewServer(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer srv.Stop()
-
-	if result := srv.resolveQuery("example.com.", dns.TypeA); result != nil {
-		t.Fatalf("A failure must stay an error: %#v", result)
-	}
-	if srv.svcbFailureActive("example.com.:" + "1") {
-		t.Fatal("A failure must not enter the SVCB failure cache")
-	}
-
-	result := srv.resolveQuery("example.com.", dns.TypeHTTPS)
-	if result == nil || result.Rcode != dns.RcodeSuccess || len(result.Records) != 0 || result.TTL != 0 {
-		t.Fatalf("HTTPS failure should become empty NODATA: %#v", result)
-	}
-	key := fmt.Sprintf("example.com.:%d", dns.TypeHTTPS)
-	if !srv.svcbFailureActive(key) {
-		t.Fatal("HTTPS failure was not cached")
-	}
-	if result := srv.resolveQuery("example.com.", dns.TypeHTTPS); result == nil {
-		t.Fatal("cached HTTPS failure should return NODATA")
-	}
-
-	srv.ClearCache()
-	if srv.svcbFailureActive(key) {
-		t.Fatal("ClearCache should clear SVCB failures")
-	}
-}
-
 func startServFailUpstream(t *testing.T, queries *atomic.Int32) string {
 	t.Helper()
 	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -1121,11 +1086,12 @@ func startServFailUpstream(t *testing.T, queries *atomic.Int32) string {
 	return packetConn.LocalAddr().String()
 }
 
-func TestPTRFailureCachedBriefly(t *testing.T) {
+func TestServiceAndPTRFailuresAreRetried(t *testing.T) {
 	var queries atomic.Int32
 	cfg := config.DefaultConfig()
 	cfg.UseLocalResolv = false
-	cfg.CacheEnabled = false
+	cfg.CacheEnabled = true
+	cfg.CachePrefetch = false
 	cfg.UpstreamDNS = []config.UpstreamDNS{{Name: "bad", Address: startServFailUpstream(t, &queries), Protocol: "udp", Timeout: 3}}
 	srv, err := NewServer(cfg)
 	if err != nil {
@@ -1138,30 +1104,102 @@ func TestPTRFailureCachedBriefly(t *testing.T) {
 		}
 	}
 
-	const ptrName = "4.0.0.0.0.0.0.0.0.0.0.0.8.3.0.0.1.0.2.0.0.0.b.1.4.4.c.8.9.0.4.2.ip6.arpa."
-	for i := 0; i < 3; i++ {
-		if result := srv.resolveQueryFrom(ptrName, dns.TypePTR, "192.0.2.9"); result != nil {
-			t.Fatalf("PTR SERVFAIL must stay an error: %#v", result)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	listener := &dns.Server{
+		PacketConn: pc, Handler: dns.HandlerFunc(srv.handleQuery),
+		NotifyStartedFunc: func() { close(ready) },
+	}
+	go func() {
+		if err := listener.ActivateAndServe(); err != nil {
+			t.Errorf("serve downstream DNS: %v", err)
 		}
+	}()
+	<-ready
+	defer listener.Shutdown()
+	for _, queryType := range []uint16{dns.TypeHTTPS, dns.TypeSVCB, dns.TypePTR, dns.TypeA} {
+		t.Run(dns.TypeToString[queryType], func(t *testing.T) {
+			before := queries.Load()
+			query := new(dns.Msg)
+			query.SetQuestion("failure.example.", queryType)
+			for i := 0; i < 2; i++ {
+				response, _, err := (&dns.Client{Timeout: 5 * time.Second}).Exchange(query, pc.LocalAddr().String())
+				if err != nil || response.Rcode != dns.RcodeServerFailure {
+					t.Fatalf("response = %v, error = %v; want SERVFAIL", response, err)
+				}
+			}
+			if got := queries.Load() - before; got != 2 {
+				t.Fatalf("upstream queried %d times, want 2", got)
+			}
+		})
 	}
-	if got := queries.Load(); got != 1 {
-		t.Fatalf("upstream queried %d times, want 1 (failure cached)", got)
-	}
+}
 
-	if result := srv.resolveQuery("example.com.", dns.TypeA); result != nil {
-		t.Fatalf("A SERVFAIL must stay an error: %#v", result)
+func TestServiceQueriesUseUpstreamTimeout(t *testing.T) {
+	for _, queryType := range []uint16{dns.TypeHTTPS, dns.TypeSVCB} {
+		queryType := queryType
+		t.Run(dns.TypeToString[queryType], func(t *testing.T) {
+			t.Parallel()
+			pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, request *dns.Msg) {
+				time.Sleep(5250 * time.Millisecond)
+				response := new(dns.Msg)
+				response.SetReply(request)
+				record := dns.SVCB{
+					Hdr:      dns.RR_Header{Name: request.Question[0].Name, Rrtype: queryType, Class: dns.ClassINET, Ttl: 60},
+					Priority: 1, Target: ".",
+				}
+				if queryType == dns.TypeHTTPS {
+					response.Answer = []dns.RR{&dns.HTTPS{SVCB: record}}
+				} else {
+					response.Answer = []dns.RR{&record}
+				}
+				_ = w.WriteMsg(response)
+			})}
+			go func() {
+				if err := upstream.ActivateAndServe(); err != nil {
+					t.Errorf("serve upstream DNS: %v", err)
+				}
+			}()
+			defer upstream.Shutdown()
+			cfg := config.DefaultConfig()
+			cfg.UseLocalResolv = false
+			cfg.CacheEnabled = false
+			cfg.UpstreamDNS = []config.UpstreamDNS{{Name: "slow", Address: pc.LocalAddr().String(), Protocol: "udp", Timeout: 8}}
+			srv, err := NewServer(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Stop()
+			if err := srv.RegisterUpstream(&cfg.UpstreamDNS[0]); err != nil {
+				t.Fatal(err)
+			}
+			result, err := srv.Query("slow.example.", queryType)
+			if err != nil || result == nil || result.Rcode != dns.RcodeSuccess || len(result.Records) != 1 {
+				t.Fatalf("slow upstream response = %#v, error = %v", result, err)
+			}
+		})
 	}
-	if result := srv.resolveQuery("example.com.", dns.TypeA); result != nil {
-		t.Fatalf("A SERVFAIL must stay an error: %#v", result)
-	}
-	if got := queries.Load(); got != 3 {
-		t.Fatalf("non-PTR failures must not be cached: upstream queried %d times, want 3", got)
-	}
+}
 
-	srv.ClearCache()
-	srv.resolveQuery(ptrName, dns.TypePTR)
-	if got := queries.Load(); got != 4 {
-		t.Fatalf("ClearCache should clear PTR failures: upstream queried %d times, want 4", got)
+func TestServiceAndPTRFailuresUseWarningLimiter(t *testing.T) {
+	srv, err := NewServer(config.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	for _, queryType := range []uint16{dns.TypeHTTPS, dns.TypeSVCB, dns.TypePTR} {
+		rule := dns.TypeToString[queryType]
+		srv.logResolveFailure("failure.example.", rule, rule, "", errors.New("upstream timeout"))
+		if _, ok := srv.warnLimit.entries[rule]; !ok {
+			t.Errorf("%s failure did not use the warning limiter", rule)
+		}
 	}
 }
 

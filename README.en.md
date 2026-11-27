@@ -82,7 +82,7 @@ The official package repository currently provides prebuilt **APK** packages onl
 
 ### Installation Steps
 
-The following instructions apply to OpenWrt 25.12:
+The following instructions apply to OpenWrt `25.12`:
 
 ```sh
 
@@ -96,8 +96,10 @@ sha256sum /tmp/updns-public.pem
 cp /tmp/updns-public.pem /etc/apk/keys/updns.pem
 
 # Configure the package repository
+. /etc/openwrt_release
+RELEASE="${DISTRIB_RELEASE%.*}"
 ARCH="$(apk --print-arch)"
-echo "https://downloads.garinasset.com/updns/openwrt/25.12/${ARCH}/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
+echo "https://downloads.garinasset.com/updns/openwrt/${RELEASE}/${ARCH}/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
 
 # Update package indexes and install packages
 apk update

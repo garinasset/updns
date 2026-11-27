@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=updns
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=63
+PKG_RELEASE:=64
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=file://$(TOPDIR)/dl
@@ -35,8 +35,9 @@ endef
 # 描述 - 软件包
 define Package/updns/description
   Turnout DNS (application name: updns) is a local DNS server for OpenWrt. Compared with dnsmasq,
-  it offers more flexible DNS routing and nftables set integration, along with DoT/DoH upstream support,
-  ad blocking, and DNS auditing.
+  it provides more flexible DNS routing and seamless integration with NFT sets. In addition, 
+  it supports DoT`and`DoH, along with features such as proactive prefetching, ad blocking, 
+  and DNS auditing.
 endef
 
 define Package/updns/conffiles

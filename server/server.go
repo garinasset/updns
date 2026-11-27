@@ -45,53 +45,10 @@ type Server struct {
 	nftRefreshNow     chan struct{}
 	logQuery          bool
 	started           bool
-	svcbFailMu        sync.Mutex
-	svcbFailures      map[string]time.Time
-	ptrFailures       *failureCache
 	warnLimit         *warnLimiter
 	bindings          *serviceBindings
 	targetPrefetch    chan struct{}
 	local             *localDNS
-}
-
-// HTTPS/SVCB queries are optional hints that some upstreams silently drop.
-// They get a short overall deadline, and an all-upstreams-failed result is
-// remembered (as NODATA) for svcbFailureTTL. See MEMO.md.
-const svcbQueryTimeout = 5 * time.Second
-const svcbFailureTTL = 5 * time.Minute
-
-func isSVCBType(queryType uint16) bool {
-	return queryType == dns.TypeHTTPS || queryType == dns.TypeSVCB
-}
-
-// svcbFailureActive reports whether a non-expired failure is cached, purging expired entries.
-func (s *Server) svcbFailureActive(key string) bool {
-	s.svcbFailMu.Lock()
-	defer s.svcbFailMu.Unlock()
-	now := time.Now()
-	for k, expire := range s.svcbFailures {
-		if !now.Before(expire) {
-			delete(s.svcbFailures, k)
-		}
-	}
-	_, ok := s.svcbFailures[key]
-	return ok
-}
-
-func (s *Server) recordSVCBFailure(key string) {
-	s.svcbFailMu.Lock()
-	defer s.svcbFailMu.Unlock()
-	if s.svcbFailures == nil {
-		s.svcbFailures = make(map[string]time.Time)
-	}
-	s.svcbFailures[key] = time.Now().Add(svcbFailureTTL)
-}
-
-func (s *Server) clearSVCBFailures() {
-	s.svcbFailMu.Lock()
-	s.svcbFailures = nil
-	s.svcbFailMu.Unlock()
-	s.ptrFailures.clear()
 }
 
 const cacheStatusPath = "/tmp/updns_cache_size"
@@ -153,7 +110,6 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		cancel:        cancel,
 		nftRefreshNow: make(chan struct{}, 1),
 		logQuery:      cfg.LogQuery,
-		ptrFailures:   newFailureCache(ptrFailureTTL),
 		warnLimit:     newWarnLimiter(warnInterval),
 		bindings:      newServiceBindings(cfg.CacheSize),
 		// Bounds concurrent background lookups of newly bound service targets.
@@ -781,18 +737,12 @@ func formatSuppressed(summary warnSummary, interval time.Duration) string {
 	return fmt.Sprintf("%s from %s clients: %s", text, count, strings.Join(summary.Clients, ", "))
 }
 
-// logResolveFailure keeps "network not ready" failures at debug level (the
-// resolver already warns once per upstream state change), keeps PTR failures at
-// debug level (broken reverse zones of remote hosts are not actionable), and
+// logResolveFailure keeps "network not ready" failures at debug level and
 // rate-limits the remaining warnings per rule.
 func (s *Server) logResolveFailure(domain, queryType, rule, client string, err error) {
 	detail := ruleContext(rule, client)
 	if errors.Is(err, resolver.ErrNetworkNotReady) {
 		logging.Debugf("DNS resolution failed for %s %s (%s), network not ready: %v", domain, queryType, detail, err)
-		return
-	}
-	if queryType == dns.TypeToString[dns.TypePTR] {
-		logging.Debugf("DNS resolution failed for %s %s (%s): %v", domain, queryType, detail, err)
 		return
 	}
 	ok, summary := s.warnLimit.allow(rule, client)
@@ -863,24 +813,6 @@ func (s *Server) resolveQueryForRoute(ctx context.Context, domain string, queryT
 		return local, nil
 	}
 
-	failKey := fmt.Sprintf("%s:%d", domain, queryType)
-	svcb := isSVCBType(queryType)
-	if svcb && s.svcbFailureActive(failKey) {
-		return result, nil
-	}
-	ptr := queryType == dns.TypePTR
-	if ptr && s.ptrFailures.active(failKey) {
-		logging.Debugf("DNS resolution failed for %s %s (%s), recent failure cached for %s", domain, result.QueryType, ruleContext(failureRule(result), client), ptrFailureTTL)
-		return nil, errCachedFailure
-	}
-
-	// Other types have no overall deadline: each upstream uses its own timeout.
-	if svcb {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, svcbQueryTimeout)
-		defer cancel()
-	}
-
 	var resp *dns.Msg
 	var err error
 
@@ -904,15 +836,6 @@ func (s *Server) resolveQueryForRoute(ctx context.Context, domain string, queryT
 
 	if err != nil || resp == nil {
 		rule := failureRule(result)
-		if svcb && err != nil {
-			s.recordSVCBFailure(failKey)
-			logging.Debugf("DNS resolution failed for %s %s (rule: %s), cached as empty answer for %s: %v", domain, result.QueryType, rule, svcbFailureTTL, err)
-			result.UsedUpstream = ""
-			return result, nil
-		}
-		if ptr && !errors.Is(err, resolver.ErrNetworkNotReady) {
-			s.ptrFailures.record(failKey)
-		}
 		s.logResolveFailure(domain, result.QueryType, rule, client, err)
 		if err == nil {
 			err = errors.New("no response")
@@ -982,10 +905,7 @@ func (s *Server) processResponse(result *QueryResult, queryType uint16, resp *dn
 
 }
 
-var (
-	errCachedFailure = errors.New("recent failure cached")
-	errNoUpstream    = errors.New("no upstream configured")
-)
+var errNoUpstream = errors.New("no upstream configured")
 
 // failureReason maps a resolution error to a short, normalized reason.
 func failureReason(err error) string {
@@ -1121,7 +1041,6 @@ func (s *Server) ClearCache() {
 			s.publishCacheSize()
 		}
 	}
-	s.clearSVCBFailures()
 	s.resolver.ClearSelection()
 }
 
@@ -1214,7 +1133,6 @@ func (s *Server) refreshLocalResolvers() {
 	s.cfg.UpstreamDNS = append(append([]config.UpstreamDNS(nil), newLocal...), configured...)
 	s.upstreamMu.Unlock()
 	s.resolver.ReplaceUpstreamsWithPrefix(config.LocalResolverPrefix, pointers)
-	s.clearSVCBFailures()
 
 	names := make([]string, len(newLocal))
 	for i, upstream := range newLocal {
