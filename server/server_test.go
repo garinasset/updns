@@ -452,6 +452,70 @@ func TestControlSocketUnavailableForMissingSocket(t *testing.T) {
 	}
 }
 
+func TestControlStatusReportsCacheRankingWithoutHits(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Port = 0
+	cfg.UseLocalResolv = false
+	cfg.CacheRR = []uint16{dns.TypeA, dns.TypeHTTPS, 65400}
+	srv, err := NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("/tmp", "updns-status-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(dir); err != nil {
+			t.Errorf("remove socket directory: %v", err)
+		}
+	})
+	srv.controlSocketPath = filepath.Join(dir, "updns.sock")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	for i := 0; i < 12; i++ {
+		domain := fmt.Sprintf("%02d.example.", i)
+		srv.cache.Set(domain, &cache.CacheEntry{
+			Query: domain, QueryType: dns.TypeA, TTL: 300,
+			ExpireTime: time.Now().Add(5 * time.Minute), HitCount: i / 2,
+		})
+	}
+	status, err := readServiceStatus(srv.controlSocketPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.CacheEnabled || !status.CachePrefetch || status.Entries != 12 || len(status.Ranking) != 10 ||
+		!slices.Equal(status.CacheTypes, cfg.CacheRR) {
+		t.Fatalf("unexpected status: %#v", status)
+	}
+	if status.Ranking[0].Domain != "10.example." || status.Ranking[0].HitCount != 5 || status.Ranking[1].Domain != "11.example." {
+		t.Fatalf("ranking not sorted by hits and domain: %#v", status.Ranking)
+	}
+	all, err := readServiceStatus(srv.controlSocketPath, true)
+	if err != nil || len(all.Ranking) != 12 || all.Ranking[0].HitCount != 5 {
+		t.Fatalf("all status = %#v, error = %v", all, err)
+	}
+	if entry, _ := srv.cache.Snapshot("10.example."); entry.HitCount != 5 {
+		t.Fatalf("status changed hit count: %d", entry.HitCount)
+	}
+}
+
+func TestStatusWithCacheDisabled(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.CacheEnabled = false
+	srv, err := NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	status := srv.status(false)
+	if status.CacheEnabled || status.CachePrefetch || status.Entries != 0 || len(status.Ranking) != 0 {
+		t.Fatalf("unexpected disabled-cache status: %#v", status)
+	}
+}
+
 func TestStopRemovesCacheStatusFile(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Port = 0

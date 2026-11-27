@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/config"
 	"github.com/garinasset/updns/server"
 	"github.com/miekg/dns"
@@ -164,6 +165,36 @@ func TestWriteQueryOutputShowsSelectedTypeAndFullRecords(t *testing.T) {
 	for _, want := range []string{"Query Type   : MX", "10 mx.example.com."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestWriteStatusOutput(t *testing.T) {
+	status := &server.ServiceStatus{
+		Port: 53, CacheEnabled: true, CacheSize: 2048,
+		CacheTypes: []uint16{dns.TypeA, dns.TypeHTTPS, 65400}, CachePrefetch: true, Entries: 12,
+		Ranking: []cache.EntryStatus{{Domain: "example.com.", QueryType: dns.TypeHTTPS, HitCount: 42}},
+	}
+	var output bytes.Buffer
+	writeStatusOutput(&output, status)
+	text := output.String()
+	for _, want := range []string{"Status       : Running", "Listen       : :53 UDP / TCP", "Entries      : 12 / 2048",
+		"Record Types : A, HTTPS, TYPE65400", "Prefetch     : Enabled", "example.com.", "HTTPS", "42", "Showing 1 of 12 entries"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status output does not contain %q:\n%s", want, text)
+		}
+	}
+	if strings.Index(text, "Record Types") > strings.Index(text, "Prefetch") {
+		t.Errorf("record types must precede prefetch:\n%s", text)
+	}
+}
+
+func TestWriteStatusOutputEmptyCache(t *testing.T) {
+	var output bytes.Buffer
+	writeStatusOutput(&output, &server.ServiceStatus{Port: 53})
+	for _, want := range []string{"Status       : Disabled", "Prefetch     : Disabled", "(none)", "Showing 0 of 0 entries"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("missing %q: %s", want, output.String())
 		}
 	}
 }

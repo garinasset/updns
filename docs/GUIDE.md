@@ -246,6 +246,7 @@ root@OpenWrt:~# updns google.com
 ```
 
 - 服务运行时，CLI 通过本机控制接口查询，使用服务的规则、缓存并显示 nftables 集合信息；服务未运行时会独立查询，不使用服务缓存。查询默认分别执行 A 和 AAAA 查询。
+- `updns status` 通过控制接口显示服务监听端口、缓存配置和按命中次数降序排列的全部缓存。交互终端每 1 秒刷新，缓存排名区域的域名列随终端宽度调整，过长时以 `…` 截断；鼠标滚轮、拖动滚动条、方向键及 Page Up/Page Down 可滚动，按 `q` 退出。鼠标操作需要终端支持并转发鼠标事件；输出重定向或管道时输出包含完整域名的文本快照。`Record Types` 为运行中的缓存类型配置，`Hit Count` 是当前缓存条目的命中次数，A 和 AAAA 分别计算，条目删除后不保留历史。缓存统计包含保留用于刷新的过期条目；状态查询本身不增加命中次数。服务未运行或控制接口不可用时命令报错；查询单标签域名 `status` 可使用 `updns status.`。
 - 使用 `updns <域名> <类型>` 查询指定 DNS 记录类型，支持 A、AAAA、HTTPS、MX、TXT、PTR 等普通类型，类型名不区分大小写；也可使用 `TYPE<编号>` 查询其他普通类型，例如 `updns example.com TYPE65400`。结果显示完整 DNS 记录；区域传送和协议特殊类型不支持。查询仍遵守规则并可能更新 nftables set。`updns -h` 和无参数显示帮助，`updns -v` 显示版本。
 - `Query Path` 的 `Local Answer` 表示直接来自本地 hosts/DHCP；`Cache Hit` 表示有效缓存；`Prefetch Hit` 表示等待并复用预取任务；`Upstream Query` 表示前台解析。`Upstream` 按类型分别显示，例如 `A=local-dhcp / AAAA=local-hosts`；无来源时显示 `(none)`。缓存命中显示缓存原来源，不表示本次访问了上游。本地 ANY 答复同时包含两种来源时显示 `local-hosts+local-dhcp`。
 - 查询失败时仍会输出完整报告：`Response` 显示 `ERROR`，并新增 `ERRORS` 分区，按查询类型给出规范化的简短原因（如 `Upstream timeout`、`Upstream connection refused`、`Upstream host unresolvable`、`Network not ready`、`No upstream configured`、`All upstreams failed`），命令以非 0 退出码结束。仅 A 或 AAAA 之一失败时，另一类结果照常显示，只要有一类成功退出码即为 0。

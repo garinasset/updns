@@ -67,10 +67,20 @@ func main() {
 			os.Exit(1)
 		}
 	case "status":
+		if flag.NArg() != 0 {
+			fatalf("unexpected arguments for status action")
+		}
 		statusService()
 	case "":
 		if flag.NArg() == 0 {
 			printHelp(os.Stdout)
+			return
+		}
+		if flag.Arg(0) == "status" {
+			if flag.NArg() != 1 {
+				fatalf("usage: updns status")
+			}
+			statusService()
 			return
 		}
 		if flag.NArg() > 2 {
@@ -94,6 +104,7 @@ func main() {
 
 func printHelp(out io.Writer) {
 	fmt.Fprint(out, `Usage:
+  updns status
   updns <domain> [type]
   updns [options]
 
@@ -233,7 +244,66 @@ func clearState() {
 }
 
 func statusService() {
-	fmt.Println("Get service status")
+	status, err := server.RunningServiceStatus(true)
+	if err != nil {
+		if server.ControlSocketUnavailable(err) {
+			fatalf("service is not running or its control socket is unavailable: %v", err)
+		}
+		fatalf("cannot read service status: %v", err)
+	}
+	if isInteractiveStatus(os.Stdin, os.Stdout) {
+		if err := interactiveStatus(os.Stdin, os.Stdout, status); err != nil {
+			fatalf("status display failed: %v", err)
+		}
+		return
+	}
+	writeStatusOutput(os.Stdout, status)
+}
+
+func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {
+	out = &layoutWriter{Writer: out, width: adaptiveBoxWidth(out)}
+	fmt.Fprintln(out)
+	writeBoxTop(out)
+	writeSection(out, "SERVICE")
+	writeField(out, "Status", "Running")
+	writeField(out, "Listen", fmt.Sprintf(":%d UDP / TCP", status.Port))
+	writeSection(out, "CACHE")
+	writeField(out, "Status", enabledText(status.CacheEnabled))
+	writeField(out, "Entries", fmt.Sprintf("%d / %d", status.Entries, status.CacheSize))
+	types := make([]string, 0, len(status.CacheTypes))
+	for _, queryType := range status.CacheTypes {
+		types = append(types, dns.Type(queryType).String())
+	}
+	if len(types) == 0 {
+		types = append(types, "(none)")
+	}
+	writeField(out, "Record Types", strings.Join(types, ", "))
+	writeField(out, "Prefetch", enabledText(status.CachePrefetch))
+	writeSection(out, "CACHE HIT RANKING")
+	if len(status.Ranking) == 0 {
+		fmt.Fprintf(out, "%s(none)\n", boxPrefix)
+	} else {
+		fmt.Fprintf(out, "%s%-24s %-10s %s\n", boxPrefix, "DOMAIN", "TYPE", "HIT COUNT")
+		for _, entry := range status.Ranking {
+			domain := cleanText(entry.Domain)
+			if uniseg.StringWidth(domain) > 24 {
+				fmt.Fprintf(out, "%s%s\n%s%-24s %-10s %d\n", boxPrefix, domain, boxPrefix, "", dns.Type(entry.QueryType), entry.HitCount)
+			} else {
+				fmt.Fprintf(out, "%s%s%s %-10s %d\n", boxPrefix, domain, strings.Repeat(" ", 24-uniseg.StringWidth(domain)), dns.Type(entry.QueryType), entry.HitCount)
+			}
+		}
+	}
+	fmt.Fprintf(out, "│\n%sShowing %d of %d entries\n", boxPrefix, len(status.Ranking), status.Entries)
+	fmt.Fprintln(out, "│")
+	writeBoxBottom(out)
+	fmt.Fprintln(out)
+}
+
+func enabledText(enabled bool) string {
+	if enabled {
+		return "Enabled"
+	}
+	return "Disabled"
 }
 
 // queryDomain prints the query report and reports whether any lookup succeeded.

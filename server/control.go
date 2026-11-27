@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/logging"
 	"github.com/miekg/dns"
 )
@@ -20,12 +22,82 @@ type controlRequest struct {
 	Domain string   `json:"domain"`
 	Ping   bool     `json:"ping,omitempty"`
 	Types  []uint16 `json:"types,omitempty"`
+	Status bool     `json:"status,omitempty"`
+	All    bool     `json:"all,omitempty"`
 }
 
 type controlResponse struct {
 	Results []*QueryResult `json:"results,omitempty"`
 	Error   string         `json:"error,omitempty"`
 	Ready   bool           `json:"ready,omitempty"`
+	Status  *ServiceStatus `json:"status,omitempty"`
+}
+
+type ServiceStatus struct {
+	Port          int                 `json:"port"`
+	CacheEnabled  bool                `json:"cache_enabled"`
+	CacheSize     int                 `json:"cache_size"`
+	CacheTypes    []uint16            `json:"cache_types"`
+	CachePrefetch bool                `json:"cache_prefetch"`
+	Entries       int                 `json:"entries"`
+	Ranking       []cache.EntryStatus `json:"ranking"`
+}
+
+func RunningServiceStatus(all bool) (*ServiceStatus, error) {
+	return readServiceStatus(controlSocketPath, all)
+}
+
+func readServiceStatus(path string, all bool) (*ServiceStatus, error) {
+	conn, err := net.DialTimeout("unix", path, 300*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return nil, fmt.Errorf("set status deadline: %w", err)
+	}
+	if err := json.NewEncoder(conn).Encode(controlRequest{Status: true, All: all}); err != nil {
+		return nil, fmt.Errorf("send status request: %w", err)
+	}
+	var response controlResponse
+	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+		return nil, fmt.Errorf("read status response: %w", err)
+	}
+	if response.Error != "" {
+		return nil, errors.New(response.Error)
+	}
+	if response.Status == nil {
+		return nil, errors.New("service returned no status")
+	}
+	return response.Status, nil
+}
+
+func (s *Server) status(all bool) *ServiceStatus {
+	status := &ServiceStatus{
+		Port: s.cfg.Port, CacheEnabled: s.cache != nil,
+		CacheSize: s.cfg.CacheSize, CacheTypes: append([]uint16(nil), s.cfg.CacheRR...),
+		CachePrefetch: s.cache != nil && s.cfg.CachePrefetch,
+	}
+	if s.cache == nil {
+		return status
+	}
+	entries := s.cache.StatusEntries()
+	status.Entries = len(entries)
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.HitCount != b.HitCount {
+			return a.HitCount > b.HitCount
+		}
+		if a.Domain != b.Domain {
+			return a.Domain < b.Domain
+		}
+		return dns.Type(a.QueryType).String() < dns.Type(b.QueryType).String()
+	})
+	if !all && len(entries) > 10 {
+		entries = entries[:10]
+	}
+	status.Ranking = entries
+	return status
 }
 
 func listenControlSocket(path string) (net.Listener, error) {
@@ -137,6 +209,10 @@ func (s *Server) handleControlConnection(conn net.Conn) {
 	}
 	if request.Ping {
 		writeControlResponse(conn, controlResponse{Ready: true})
+		return
+	}
+	if request.Status {
+		writeControlResponse(conn, controlResponse{Status: s.status(request.All)})
 		return
 	}
 	request.Domain = strings.TrimSpace(request.Domain)

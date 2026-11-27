@@ -25,6 +25,12 @@ type CacheEntry struct {
 	version uint64
 }
 
+type EntryStatus struct {
+	Domain    string `json:"domain"`
+	QueryType uint16 `json:"query_type"`
+	HitCount  int    `json:"hit_count"`
+}
+
 type node struct {
 	key     string
 	entry   CacheEntry
@@ -299,6 +305,18 @@ func (c *Cache) Size() int {
 	defer c.mu.Unlock()
 	return len(c.entries)
 }
+
+// StatusEntries returns metadata without copying records or recording hits.
+func (c *Cache) StatusEntries() []EntryStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries := make([]EntryStatus, 0, len(c.entries))
+	for _, n := range c.entries {
+		entries = append(entries, EntryStatus{Domain: n.entry.Query, QueryType: n.entry.QueryType, HitCount: n.entry.HitCount})
+	}
+	return entries
+}
+
 func (c *Cache) GetAllEntries() []*CacheEntry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
