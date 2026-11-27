@@ -8,7 +8,7 @@
 
 ## 概览
 
-`updns` 是一个`OpenWrt`上的本地 DNS 服务器，与`dnsmasq`不同的是，`updns` 提供了更灵活的 DNS 路由、  `NFT set`联动，除此之外它还支持 `DoT`、`DoH`且拥有强大的`广告拦截`和`DNS 审计` 能力。
+`updns` 是一个`OpenWrt`上的本地 DNS 服务器，与`dnsmasq`不同的是，`updns` 提供了更灵活的 DNS 路由、  `NFT set`联动，除此之外它还支持 `DoT`、`DoH`且拥有 `主动预取` `广告拦截`和`DNS 审计` 能力。
 
 在你的`OpenWrt`网络，`updns`既可以被作为独立的本地 DNS 服务器，也可以被作为`dnsmasq`的上游。
 

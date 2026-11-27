@@ -2,32 +2,30 @@
 
 [简体中文](./README.md) | **English**
 
-Turnout DNS (application name: `updns`) is a local DNS server for OpenWrt. Compared with dnsmasq, it offers more flexible DNS routing and nftables set integration, along with DoT/DoH upstream support, ad blocking, and DNS auditing.
+Turnout DNS (application name: `updns`) is a local DNS server for `OpenWrt`. Compared with `dnsmasq`, it provides more flexible DNS routing and seamless integration with `NFT sets`. In addition, it supports `DoT`and`DoH`, along with features such as **proactive prefetching**, **ad blocking**, and **DNS auditing**.
 
 On your OpenWrt network, updns can run as a standalone local DNS server or as the upstream DNS server of dnsmasq.
 
-## 🧩 Tech Stack
-
-| Technology | Purpose |
-| --- | --- |
-| [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](https://go.dev/) | Backend language; compiles to a single executable implementing the DNS service, rule matching, and caching |
-| [![miekg/dns](https://img.shields.io/badge/miekg%2Fdns-00ADD8?logo=go&logoColor=white)](https://github.com/miekg/dns) | Go DNS library for message parsing, UDP/TCP serving, and upstream queries |
-| [![DoT](https://img.shields.io/badge/DoT-DNS%20over%20TLS-4285F4)](https://datatracker.ietf.org/doc/html/rfc7858) | Encrypted upstream DNS transport over TLS |
-| [![DoH](https://img.shields.io/badge/DoH-DNS%20over%20HTTPS-4285F4)](https://datatracker.ietf.org/doc/html/rfc8484) | Upstream DNS transport over HTTPS |
-| [![OpenWrt](https://img.shields.io/badge/OpenWrt-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/) | Target platform, providing the router OS, packages, and service management |
-| [![APK](https://img.shields.io/badge/APK-OpenWrt%20Packages-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/docs/guide-user/additional-software/apk) | Package format used by OpenWrt 25.12 and later; distributes the backend, LuCI app, and Chinese translation |
-| [![OpenWrt SDK](https://img.shields.io/badge/OpenWrt%20SDK-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/docs/guide-developer/toolchain/using_the_sdk) | Cross-compilation and packaging toolchain for building APKs on Linux x86_64 |
-| [![UCI](https://img.shields.io/badge/UCI-OpenWrt%20Config-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/docs/guide-user/base-system/uci) | OpenWrt configuration interface for the port, upstreams, domain lists, and rules |
-| [![dnsmasq](https://img.shields.io/badge/dnsmasq-DNS%20Forwarder-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/docs/guide-user/base-system/dhcp) | Optional forwarding integration: dnsmasq can forward queries to updns |
-| [![procd](https://img.shields.io/badge/procd-init%20%26%20process-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/docs/guide-developer/procd-init-scripts) | OpenWrt process manager for service start/stop, supervision, and log collection |
-| [![nftables](https://img.shields.io/badge/nftables-Netfilter-0F4C81)](https://netfilter.org/projects/nftables/) | Optional Linux firewall integration; rules add applicable resolved addresses to nft sets for routing or filtering |
-| [![LuCI](https://img.shields.io/badge/LuCI-Web%20UI-00B5E2?logo=openwrt&logoColor=white)](https://github.com/openwrt/luci) | OpenWrt web UI framework for updns configuration and Chinese localization |
-| [![rpcd / ubus](https://img.shields.io/badge/rpcd%20%2F%20ubus-OpenWrt%20RPC-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/docs/techref/ubus) | LuCI/OpenWrt RPC interfaces for reading runtime status and required files |
-| [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript) | LuCI view logic for rule editing, dynamic selectors, and runtime status |
-| [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/) | Internationalization format for Simplified Chinese UI text |
-| [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/) | Source hosting and version control |
-| [![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)](https://docs.github.com/en/actions) | CI/CD automation for automatically deploying code changes to the production server |
-| [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-D22128?logo=apache&logoColor=white)](./LICENSE) | Open-source license |
+| Technology                                                                                                                                                            | Purpose                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](https://go.dev/)                                                                               | Backend language; compiles to a single executable implementing the DNS service, rule matching, and caching        |
+| [![miekg/dns](https://img.shields.io/badge/miekg%2Fdns-00ADD8?logo=go&logoColor=white)](https://github.com/miekg/dns)                                                  | Go DNS library for message parsing, UDP/TCP serving, and upstream queries                                         |
+| [![DoT](<https://img.shields.io/badge/DoT-DNS%20over%20TLS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc7858)                                                    | Encrypted upstream DNS transport over TLS                                                                         |
+| [![DoH](<https://img.shields.io/badge/DoH-DNS%20over%20HTTPS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc8484)                                                  | Upstream DNS transport over HTTPS                                                                                 |
+| [![OpenWrt](https://img.shields.io/badge/OpenWrt-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/)                                                           | Target platform, providing the router OS, packages, and service management                                        |
+| [![APK](<https://img.shields.io/badge/APK-OpenWrt%20Packages-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/additional-software/apk)       | Package format used by OpenWrt 25.12 and later; distributes the backend, LuCI app, and Chinese translation        |
+| [![OpenWrt SDK](<https://img.shields.io/badge/OpenWrt%20SDK-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/toolchain/using_the_sdk)   | Cross-compilation and packaging toolchain for building APKs on Linux x86_64                                       |
+| [![UCI](<https://img.shields.io/badge/UCI-OpenWrt%20Config-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/uci)                 | OpenWrt configuration interface for the port, upstreams, domain lists, and rules                                  |
+| [![dnsmasq](<https://img.shields.io/badge/dnsmasq-DNS%20Forwarder-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/dhcp)         | Optional forwarding integration: dnsmasq can forward queries to updns                                             |
+| [![procd](<https://img.shields.io/badge/procd-init%20%26%20process-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/procd-init-scripts) | OpenWrt process manager for service start/stop, supervision, and log collection                                   |
+| [![nftables](https://img.shields.io/badge/nftables-Netfilter-0F4C81)](https://netfilter.org/projects/nftables/)                                                        | Optional Linux firewall integration; rules add applicable resolved addresses to nft sets for routing or filtering |
+| [![LuCI](<https://img.shields.io/badge/LuCI-Web%20UI-00B5E2?logo=openwrt&logoColor=white>)](https://github.com/openwrt/luci)                                           | OpenWrt web UI framework for updns configuration and Chinese localization                                         |
+| [![rpcd / ubus](<https://img.shields.io/badge/rpcd%20%2F%20ubus-OpenWrt%20RPC-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/techref/ubus)            | LuCI/OpenWrt RPC interfaces for reading runtime status and required files                                         |
+| [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)                     | LuCI view logic for rule editing, dynamic selectors, and runtime status                                           |
+| [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | Internationalization format for Simplified Chinese UI text                                                        |
+| [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | Source hosting and version control                                                                                |
+| [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD automation for automatically deploying code changes to the production server                                |
+| [![Apache-2.0](<https://img.shields.io/badge/License-Apache%202.0-D22128?logo=apache&logoColor=white>)](./LICENSE)                                                     | Open-source license                                                                                               |
 
 ## 🚀 Workflow
 
