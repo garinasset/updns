@@ -488,4 +488,6 @@ Per-query logs use `QUERY [CLI]` or `QUERY [SRV]`, then domain, query type, matc
 
 ## License
 
-[Apache License 2.0](../LICENSE)
+[Free for personal use · Commercial use requires authorization](../LICENSE)
+
+This software is free for personal, non-commercial use; any commercial use requires prior written authorization. See [LICENSE](../LICENSE) (Chinese) for details.

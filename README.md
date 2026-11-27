@@ -27,7 +27,7 @@
 | [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | 国际化翻译格式，维护简体中文界面文本                                              |
 | [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | 代码托管与版本管理                                                                |
 | [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD 自动化，将代码变更自动部署到生产服务器                                      |
-| [![Apache-2.0](<https://img.shields.io/badge/License-Apache%202.0-D22128?logo=apache&logoColor=white>)](./LICENSE)                                                     | 开源许可证                                                                        |
+| [![License](<https://img.shields.io/badge/License-%E4%B8%AA%E4%BA%BA%E5%85%8D%E8%B4%B9%20%C2%B7%20%E5%95%86%E7%94%A8%E9%9C%80%E6%8E%88%E6%9D%83-D22128>)](./LICENSE)   | 软件许可证：个人免费使用，商业使用需授权                                          |
 
 ## 🚀 工作流程
 
@@ -148,4 +148,6 @@ apk add updns luci-app-updns luci-i18n-updns-zh-cn
 
 ## 许可证
 
-[Apache License 2.0](./LICENSE)
+[个人免费使用 · 商业使用需授权](./LICENSE)
+
+本软件对个人非商业用途免费；任何商业使用须事先取得书面授权，详见 [LICENSE](./LICENSE)。

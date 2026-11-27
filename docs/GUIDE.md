@@ -495,4 +495,6 @@ updns 的常规日志由 procd 收集，可通过 `logread` 查看。DNS 查询�
 
 ## 许可证
 
-[Apache License 2.0](../LICENSE)
+[个人免费使用 · 商业使用需授权](../LICENSE)
+
+本软件对个人非商业用途免费；任何商业使用须事先取得书面授权，详见 [LICENSE](../LICENSE)。

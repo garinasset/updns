@@ -27,7 +27,7 @@ On your OpenWrt network, updns can run as a standalone local DNS server or as th
 | [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | Internationalization format for Simplified Chinese UI text                                                        |
 | [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | Source hosting and version control                                                                                |
 | [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD automation for automatically deploying code changes to the production server                                |
-| [![Apache-2.0](<https://img.shields.io/badge/License-Apache%202.0-D22128?logo=apache&logoColor=white>)](./LICENSE)                                                     | Open-source license                                                                                               |
+| [![License](<https://img.shields.io/badge/License-Personal%20Free%20%C2%B7%20Commercial%20Licensing-D22128>)](./LICENSE)                                               | Software license: free for personal use, commercial use requires authorization                                    |
 
 ## 🚀 Workflow
 
@@ -148,4 +148,6 @@ See [docs/GUIDE.en.md](./docs/GUIDE.en.md) for complete functionality, build and
 
 ## License
 
-[Apache License 2.0](./LICENSE)
+[Free for personal use · Commercial use requires authorization](./LICENSE)
+
+This software is free for personal, non-commercial use; any commercial use requires prior written authorization. See [LICENSE](./LICENSE) (Chinese) for details.
