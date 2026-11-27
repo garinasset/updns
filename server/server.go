@@ -50,6 +50,11 @@ type Server struct {
 	bindings          *serviceBindings
 	targetPrefetch    chan struct{}
 	local             *localDNS
+	listUpdateMu      sync.Mutex
+	listStatusMu      sync.RWMutex
+	listStatuses      map[string]DomainListStatus
+	listUpdateWG      sync.WaitGroup
+	listStartMu       sync.Mutex
 }
 
 const cacheStatusPath = "/tmp/updns_cache_size"
@@ -117,6 +122,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		// Bounds concurrent background lookups of newly bound service targets.
 		targetPrefetch: make(chan struct{}, serviceTargetPrefetch),
 		local:          newLocalDNS("/etc/config/dhcp"),
+		listStatuses:   make(map[string]DomainListStatus),
 	}
 
 	// Initialize components
@@ -205,6 +211,7 @@ func (s *Server) Start() error {
 		}
 	}()
 	go s.serveControl()
+	s.startDomainListUpdates()
 
 	if s.cfg.CachePrefetch && s.cache != nil {
 		s.preloadWG.Add(1)
@@ -405,8 +412,10 @@ func upstreamEndpointHost(upstream config.UpstreamDNS) (string, error) {
 
 // Stop stops the DNS server
 func (s *Server) Stop() error {
+	s.listStartMu.Lock()
 	close(s.stopChan)
 	s.cancel()
+	s.listStartMu.Unlock()
 
 	if s.controlListener != nil {
 		s.controlListener.Close()
@@ -418,6 +427,7 @@ func (s *Server) Stop() error {
 		s.tcpServer.Shutdown()
 	}
 	s.preloadWG.Wait()
+	s.listUpdateWG.Wait()
 	s.queryMu.Lock()
 	for _, flight := range s.flights {
 		flight.cancel()

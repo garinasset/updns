@@ -19,18 +19,48 @@ import (
 const controlSocketPath = "/var/run/updns.sock"
 
 type controlRequest struct {
-	Domain string   `json:"domain"`
-	Ping   bool     `json:"ping,omitempty"`
-	Types  []uint16 `json:"types,omitempty"`
-	Status bool     `json:"status,omitempty"`
-	All    bool     `json:"all,omitempty"`
+	Domain     string   `json:"domain"`
+	Ping       bool     `json:"ping,omitempty"`
+	Types      []uint16 `json:"types,omitempty"`
+	Status     bool     `json:"status,omitempty"`
+	All        bool     `json:"all,omitempty"`
+	ListAction string   `json:"list_action,omitempty"`
+	ListName   string   `json:"list_name,omitempty"`
 }
 
 type controlResponse struct {
-	Results []*QueryResult `json:"results,omitempty"`
-	Error   string         `json:"error,omitempty"`
-	Ready   bool           `json:"ready,omitempty"`
-	Status  *ServiceStatus `json:"status,omitempty"`
+	Results     []*QueryResult     `json:"results,omitempty"`
+	Error       string             `json:"error,omitempty"`
+	Ready       bool               `json:"ready,omitempty"`
+	Status      *ServiceStatus     `json:"status,omitempty"`
+	DomainLists []DomainListStatus `json:"domain_lists,omitempty"`
+	ListStatus  *DomainListStatus  `json:"list_status,omitempty"`
+}
+
+// DomainListControl requests status or a single update from the running service.
+func DomainListControl(action, name string) ([]DomainListStatus, error) {
+	conn, err := net.DialTimeout("unix", controlSocketPath, 300*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(90 * time.Second)); err != nil {
+		return nil, fmt.Errorf("set domain list deadline: %w", err)
+	}
+	if err := json.NewEncoder(conn).Encode(controlRequest{ListAction: action, ListName: name}); err != nil {
+		return nil, fmt.Errorf("send domain list request: %w", err)
+	}
+	var response controlResponse
+	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+		return nil, fmt.Errorf("read domain list response: %w", err)
+	}
+	if response.Error != "" {
+		return nil, errors.New(response.Error)
+	}
+	if response.ListStatus != nil {
+		return []DomainListStatus{*response.ListStatus}, nil
+	}
+	return response.DomainLists, nil
 }
 
 type ServiceStatus struct {
@@ -197,7 +227,7 @@ func (s *Server) serveControl() {
 
 func (s *Server) handleControlConnection(conn net.Conn) {
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(90 * time.Second)); err != nil {
 		logging.Warnf("failed to set CLI query deadline: %v", err)
 		return
 	}
@@ -213,6 +243,22 @@ func (s *Server) handleControlConnection(conn net.Conn) {
 	}
 	if request.Status {
 		writeControlResponse(conn, controlResponse{Status: s.status(request.All)})
+		return
+	}
+	if request.ListAction != "" {
+		switch request.ListAction {
+		case "status":
+			writeControlResponse(conn, controlResponse{DomainLists: s.domainListStatuses()})
+		case "update":
+			status, err := s.queueDomainListUpdate(request.ListName)
+			response := controlResponse{ListStatus: &status}
+			if err != nil {
+				response.Error = err.Error()
+			}
+			writeControlResponse(conn, response)
+		default:
+			writeControlResponse(conn, controlResponse{Error: "unknown domain list action"})
+		}
 		return
 	}
 	request.Domain = strings.TrimSpace(request.Domain)

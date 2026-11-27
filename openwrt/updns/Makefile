@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=updns
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=73
+PKG_RELEASE:=76
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=file://$(TOPDIR)/dl
@@ -85,6 +85,7 @@ define Package/updns/install
 	$(INSTALL_BIN) ./root/etc/init.d/updns $(1)/etc/init.d/updns
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./root/usr/libexec/updns-uci-reload $(1)/usr/libexec/updns-uci-reload
+	$(INSTALL_BIN) ./root/usr/libexec/updns-domainlists $(1)/usr/libexec/updns-domainlists
 	$(INSTALL_DIR) $(1)/usr/share/ucitrack
 	$(INSTALL_DATA) ./root/usr/share/ucitrack/updns.json $(1)/usr/share/ucitrack/updns.json
 	$(INSTALL_DIR) $(1)/etc/config

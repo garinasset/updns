@@ -23,6 +23,8 @@ var callCacheSize = rpc.declare({
 
 var statusPollRegistered = false;
 var domainListToggleRegistered = false;
+var domainListStatusPollRegistered = false;
+var domainListStatuses = {};
 var originalUciMove;
 var NO_MATCH = '__no_match__';
 
@@ -97,13 +99,129 @@ function addDynamicMultiValueOption(section, key, title, description, getValues,
 
 function listDomainLists() {
 	var lists = (uci.sections('updns', 'domainlist') || []).map(function(section) {
-		var path = section.file || section.path || '';
+		var path = domainListPath(section);
 		var name = section.name || section['.name'];
 		return { value: name, label: name + ' (' + path + ')' };
 	});
 
 	lists.unshift({ value: NO_MATCH, label: _('Do Not Match (Fallback Rule)') });
 	return lists;
+}
+
+function domainListPath(section) {
+	return section.file || section.path || '';
+}
+
+function absoluteDomainListPath(path) {
+	path = String(path || '');
+	if (path && path.charAt(0) !== '/')
+		path = '/etc/updns/domainlists/' + path;
+	var parts = [];
+	path.split('/').forEach(function(part) {
+		if (!part || part === '.')
+			return;
+		if (part === '..')
+			parts.pop();
+		else
+			parts.push(part);
+	});
+	return path ? '/' + parts.join('/') : '';
+}
+
+function domainListPathConflict(sectionID, path, remote) {
+	path = absoluteDomainListPath(path);
+	return (uci.sections('updns', 'domainlist') || []).some(function(section) {
+		return section['.name'] !== sectionID && (remote || section.url) &&
+			absoluteDomainListPath(domainListPath(section)) === path;
+	});
+}
+
+function formatDomainListTime(value) {
+	var date = new Date(value);
+	return '%04d/%02d/%02d %02d:%02d:%02d'.format(
+		date.getFullYear(), date.getMonth() + 1, date.getDate(),
+		date.getHours(), date.getMinutes(), date.getSeconds());
+}
+
+function domainListStatusText(status) {
+	if (status && status.updating)
+		return _('Updating…');
+	if (!status || !status.last_attempt)
+		return '----/--/-- --:--:--';
+	var date = formatDomainListTime(status.last_attempt);
+	if (!status.error)
+		return date;
+	var text = _('Failed: %s').format(date) + '\n' + _('Reason: %s').format(status.error);
+	if (status.last_success)
+		text += '\n' + _('Last successful update: %s').format(formatDomainListTime(status.last_success));
+	return text;
+}
+
+function refreshDomainListRows(root) {
+	var section = root && root.querySelector('#cbi-updns-domainlist');
+	if (!section)
+		return;
+	section.querySelectorAll('tr.cbi-section-table-row').forEach(function(row) {
+		var id = row.getAttribute('data-sid');
+		var name = uci.get('updns', id, 'name') || '';
+		var remote = !!uci.get('updns', id, 'url');
+		var cell = row.querySelector('[data-name="_status"]');
+		if (cell) {
+			var status = domainListStatuses[name];
+			cell.style.whiteSpace = 'pre-line';
+			cell.style.color = status && status.error && !status.updating ? '#b42318' : '';
+			cell.removeAttribute('title');
+			cell.textContent = domainListStatusText(status);
+		}
+		var actions = row.querySelector('.cbi-section-actions > div');
+		if (!actions)
+			return;
+		actions.parentNode.style.minWidth = '220px';
+		actions.parentNode.style.width = '220px';
+		var button = actions.querySelector('.updns-list-update');
+		if (!button) {
+			button = E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button cbi-button-action updns-list-update',
+				'click': function(ev) {
+					ev.preventDefault();
+					button.disabled = true;
+					return fs.exec('/usr/libexec/updns-domainlists', [ 'update', name ]).then(function(result) {
+						if (result.code !== 0)
+							throw new Error(result.stderr || _('Domain list update failed'));
+						return updateDomainListStatuses(root);
+					}).catch(function(error) {
+						ui.addNotification(null, E('p', {}, [ String(error) ]), 'danger');
+						return updateDomainListStatuses(root);
+					}).finally(function() {
+						button.disabled = !!(domainListStatuses[name] && domainListStatuses[name].updating);
+					});
+				}
+			});
+			actions.insertBefore(button, actions.querySelector('.cbi-button-edit'));
+		}
+		button.textContent = remote ? _('Update Now') : _('Re-read');
+		button.disabled = !!(domainListStatuses[name] && domainListStatuses[name].updating);
+	});
+}
+
+function updateDomainListStatuses(root) {
+	return fs.exec('/usr/libexec/updns-domainlists', [ 'status' ]).then(function(result) {
+		if (result.code !== 0)
+			throw new Error(result.stderr || _('Domain list status unavailable'));
+		var statuses = JSON.parse(result.stdout);
+		domainListStatuses = {};
+		statuses.forEach(function(status) { domainListStatuses[status.name] = status; });
+		refreshDomainListRows(root);
+	}).catch(function(error) {
+		var section = root && root.querySelector('#cbi-updns-domainlist');
+		if (section)
+			section.querySelectorAll('[data-name="_status"]').forEach(function(cell) {
+				cell.textContent = _('Unavailable');
+				cell.style.color = '';
+				cell.title = String(error);
+			});
+	});
 }
 
 function getDomainListValues(value) {
@@ -558,6 +676,36 @@ function addRuntimeUpstreamRows(section, upstreams) {
 	});
 }
 
+function badgeIcon(pathData) {
+	var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	var attributes = {
+		viewBox: '0 0 24 24',
+		fill: 'none',
+		stroke: 'currentColor',
+		'stroke-width': '1.7',
+		'stroke-linecap': 'round',
+		'stroke-linejoin': 'round',
+		'aria-hidden': 'true',
+		focusable: 'false'
+	};
+	Object.keys(attributes).forEach(function(name) {
+		svg.setAttribute(name, attributes[name]);
+	});
+	var path = document.createElementNS(svg.namespaceURI, 'path');
+	path.setAttribute('d', pathData);
+	svg.appendChild(path);
+	return svg;
+}
+
+function domainListSourceBadge(remote) {
+	var path = remote
+		? 'M10 13a5 5 0 0 0 7.1.5l2.4-2.4a5 5 0 0 0-7.1-7.1l-1.4 1.4M14 11a5 5 0 0 0-7.1-.5l-2.4 2.4a5 5 0 0 0 7.1 7.1l1.4-1.4'
+		: 'M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6';
+	return E('span', {
+		'class': 'updns-protocol updns-source updns-source-' + (remote ? 'url' : 'local')
+	}, [ badgeIcon(path), remote ? _('Resource URL') : _('Local File') ]);
+}
+
 function formatUpstreamProtocols(section) {
 	var labels = {
 		udp: 'UDP',
@@ -579,7 +727,10 @@ function formatUpstreamProtocols(section) {
 			'.updns-protocol-udp{background:rgba(217,119,6,.10);color:#b45309;border-color:rgba(217,119,6,.26)}',
 			'.updns-protocol-tcp{background:rgba(22,163,74,.10);color:#15803d;border-color:rgba(22,163,74,.26)}',
 			'.updns-protocol-dot{background:#e8f5fb;color:#075985;border-color:#8ecae6}',
-			'.updns-protocol-doh{background:rgba(37,99,235,.10);color:#2563eb;border-color:rgba(37,99,235,.26)}'
+			'.updns-protocol-doh{background:rgba(37,99,235,.10);color:#2563eb;border-color:rgba(37,99,235,.26)}',
+			'.updns-source{min-width:8.5em;box-sizing:border-box;justify-content:center}',
+			'.updns-source-local{background:rgba(100,116,139,.10);color:#475569;border-color:rgba(100,116,139,.28)}',
+			'.updns-source-url{background:rgba(37,99,235,.10);color:#2563eb;border-color:rgba(37,99,235,.26)}'
 		].join('')));
 	}
 
@@ -593,27 +744,9 @@ function formatUpstreamProtocols(section) {
 		if (!labels[protocol])
 			return;
 
-		var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-		var attributes = {
-			viewBox: '0 0 24 24',
-			fill: 'none',
-			stroke: 'currentColor',
-			'stroke-width': '1.7',
-			'stroke-linecap': 'round',
-			'stroke-linejoin': 'round',
-			'aria-hidden': 'true',
-			focusable: 'false'
-		};
-		Object.keys(attributes).forEach(function(name) {
-			svg.setAttribute(name, attributes[name]);
-		});
-		var path = document.createElementNS(svg.namespaceURI, 'path');
-		path.setAttribute('d', paths[protocol]);
-		svg.appendChild(path);
-
 		cell.textContent = '';
 		cell.appendChild(E('span', { 'class': 'updns-protocol updns-protocol-' + protocol }, [
-			svg, labels[protocol]
+			badgeIcon(paths[protocol]), labels[protocol]
 		]));
 	});
 }
@@ -877,7 +1010,8 @@ return view.extend({
 		s.addremove = true;
 		s.anonymous = true;
 		s.sortable = true;
-		o = s.option(form.Value, 'name', _('Domain List Name'),
+		s.nodescriptions = true;
+		o = s.option(form.Value, 'name', _('Name'),
 			_('A unique identifier shown in rule selectors.'));
 		o.rmempty = false;
 		o.validate = function(section_id, value) {
@@ -891,13 +1025,202 @@ return view.extend({
 			});
 			return duplicate ? _('Domain list names must be unique.') : true;
 		};
-		o = s.option(form.FileUpload, 'file', _('Domain List File'),
-			_('Upload a plain-text file with one domain per line. Rules can select the saved list.'));
+		addRuleColumn(s, '_path', _('Path'), function(section_id) {
+			return domainListPath(uci.get('updns', section_id) || {});
+		});
+		addRuleColumn(s, '_source', _('List Source'), function(section_id) {
+			return domainListSourceBadge(!!uci.get('updns', section_id, 'url'));
+		});
+		addRuleColumn(s, '_status', _('Update Time'), function(section_id) {
+			return domainListStatusText(domainListStatuses[uci.get('updns', section_id, 'name')]);
+		});
+
+		o = s.option(form.ListValue, 'source', _('List Source'));
+		o.modalonly = true;
+		o.value('local', _('Local File'));
+		o.value('url', _('Resource URL'));
+		o.default = 'local';
+		o.rmempty = false;
+		o.cfgvalue = function(section_id) {
+			return uci.get('updns', section_id, 'url') ? 'url' : 'local';
+		};
+		o.write = function() {};
+
+		o = s.option(form.Value, 'url', _('URL'),
+			_('Download a plain-text domain list from this URL.'));
+		o.modalonly = true;
+		o.depends('source', 'url');
+		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			try {
+				var parsed = new URL(value);
+				return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+					!parsed.username && !parsed.password ? true : _('Enter a valid HTTP or HTTPS URL without credentials.');
+			} catch (error) {
+				return _('Enter a valid HTTP or HTTPS URL without credentials.');
+			}
+		};
+
+		o = s.option(form.FileUpload, 'file', _('Path'),
+			_('Select or upload a domain list file, one domain per line.'));
+		o.modalonly = true;
+		o.depends('source', 'local');
 		o.root_directory = '/etc/updns/domainlists';
 		o.enable_upload = true;
 		o.enable_delete = true;
 		o.datatype = 'file';
 		o.rmempty = false;
+		o.retain = true;
+		o.validate = function(section_id, value) {
+			return value && domainListPathConflict(section_id, value, false)
+				? _('This path is already used by a URL list.') : true;
+		};
+
+		var directoryOption = s.option(form.DirectoryPicker, 'directory', _('Save Directory'));
+		directoryOption.modalonly = true;
+		directoryOption.depends('source', 'url');
+		directoryOption.root_directory = '/etc/updns/domainlists';
+		directoryOption.default = '/etc/updns/domainlists';
+		directoryOption.rmempty = false;
+		directoryOption.forcewrite = true;
+		directoryOption.write = function() {};
+		directoryOption.remove = function() {};
+		var renderDirectoryWidget = directoryOption.renderWidget;
+		directoryOption.renderWidget = function() {
+			return Promise.resolve(renderDirectoryWidget.apply(this, arguments)).then(function(element) {
+				var widget = L.dom.findClassInstance(element);
+				var renderListing = widget.renderListing;
+				// LuCI's directory picker otherwise displays non-selectable files.
+				widget.renderListing = function(container, path, entries) {
+					renderListing.call(this, container, path, entries.filter(function(entry) {
+						return entry.type === 'directory';
+					}));
+					var emptyMessage = container.querySelector('ul > em');
+					if (emptyMessage)
+						emptyMessage.remove();
+					container.querySelectorAll('li > div:last-child button').forEach(function(button) {
+						button.remove();
+					});
+					var confirmButton = E('button', {
+						'type': 'button',
+						'class': 'btn cbi-button cbi-button-positive',
+						'click': function(ev) {
+							ev.preventDefault();
+							confirmButton.disabled = true;
+							return fs.stat(path).then(function(stat) {
+								if (!stat || stat.type !== 'directory')
+									throw new Error(_('The selected path is not a directory.'));
+								if (container.classList.contains('open') && container.contains(confirmButton))
+									widget.handleSelect(path, stat, ev);
+							}).catch(function(error) {
+								ui.addNotification(null, E('p', {}, [
+									_('Could not select the directory: %s').format(String(error))
+								]), 'danger');
+							}).finally(function() {
+								confirmButton.disabled = false;
+							});
+						}
+					}, _('Confirm'));
+					var actions = container.querySelector('div.right');
+					actions.insertBefore(confirmButton, actions.firstChild);
+				};
+				return element;
+			});
+		};
+		directoryOption.cfgvalue = function(section_id) {
+			var section = uci.get('updns', section_id) || {};
+			var path = absoluteDomainListPath(domainListPath(section));
+			return path ? (path.substring(0, path.lastIndexOf('/')) || '/') : '/etc/updns/domainlists';
+		};
+		var filenameOption = s.option(form.Value, 'filename', _('File Name'));
+		filenameOption.modalonly = true;
+		filenameOption.depends('source', 'url');
+		filenameOption.rmempty = false;
+		filenameOption.forcewrite = true;
+		filenameOption.write = function(section_id, value) {
+			var directory = this.map.lookupOption('directory', section_id)[0].formvalue(section_id);
+			return this.map.data.set('updns', section_id, 'file', directory.replace(/\/+$/, '') + '/' + value);
+		};
+		filenameOption.remove = function() {};
+		filenameOption.cfgvalue = function(section_id) {
+			var section = uci.get('updns', section_id) || {};
+			var path = domainListPath(section);
+			return path.substring(path.lastIndexOf('/') + 1);
+		};
+		filenameOption.validate = function(section_id, value) {
+			if (value && (value === '.' || value === '..' || value.indexOf('/') !== -1))
+				return _('Enter a file name without a path.');
+			var directory = this.map.lookupOption('directory', section_id);
+			var dir = directory && directory[0].formvalue(section_id);
+			return value && dir && domainListPathConflict(section_id, dir + '/' + value, true)
+				? _('This path is already used by another domain list.') : true;
+		};
+
+		o = s.option(form.Value, 'update_interval', _('Update Interval'),
+			_('Hours between updates. Set to 0 to disable periodic updates.'));
+		o.modalonly = true;
+		o.depends('source', 'url');
+		o.default = '24';
+		o.datatype = 'uinteger';
+		o.rmempty = false;
+
+		var handleDomainListModalSave = s.handleModalSave;
+		s.handleModalSave = function() {
+			var args = arguments, section = this;
+			var modal = Array.from(document.querySelectorAll('.modal')).find(function(frame) {
+				return getComputedStyle(frame).visibility !== 'hidden' &&
+					frame.querySelector('.cbi-value[data-name="source"] select');
+			});
+			var nameInput = modal && modal.querySelector('.cbi-value[data-name="name"] input');
+			var id = nameInput && nameInput.id.split('.')[3];
+			if (id) {
+				args[0].checkDepends();
+				var valid = true;
+				args[0].children[0].children.forEach(function(option) {
+					if (!option.isActive(id))
+						return;
+					option.triggerValidation(id);
+					var value = option.formvalue(id);
+					if (!option.isValid(id) ||
+						((value == null || value === '') && !option.rmempty && !option.optional))
+						valid = false;
+				});
+				if (!valid)
+					return Promise.resolve();
+			}
+			var source = modal && modal.querySelector('.cbi-value[data-name="source"] select');
+			var urlInput = modal && modal.querySelector('.cbi-value[data-name="url"] input');
+			var localFile = id && args[0].lookupOption('file', id);
+			var localPath = localFile && localFile[0].formvalue(id);
+			if (id && source && source.value === 'local' && localPath &&
+				!domainListPathConflict(id, localPath, false) &&
+				(uci.sections('updns', 'domainlist') || []).some(function(other) {
+					return other['.name'] !== id && !other.url &&
+						absoluteDomainListPath(domainListPath(other)) === absoluteDomainListPath(localPath);
+				}))
+				ui.addNotification(null, E('p', {}, [ _('This local file is also used by another domain list.') ]), 'warning');
+			var directory = id && args[0].lookupOption('directory', id);
+			var fileName = id && args[0].lookupOption('filename', id);
+			var dir = directory && directory[0].formvalue(id);
+			var filename = fileName && fileName[0].formvalue(id);
+			if (!id || !source || source.value !== 'url' || !dir || !filename ||
+				!nameInput.value.trim() || !urlInput || !urlInput.value.trim() ||
+				filename.indexOf('/') !== -1 || filename === '.' || filename === '..' ||
+				domainListPathConflict(id, dir + '/' + filename, true))
+				return handleDomainListModalSave.apply(section, args);
+			var path = dir.replace(/\/+$/, '') + '/' + filename;
+			var existing = uci.get('updns', id) || {};
+			if (existing.url && absoluteDomainListPath(domainListPath(existing)) === absoluteDomainListPath(path))
+				return handleDomainListModalSave.apply(section, args);
+			return fs.stat(path).then(function() {
+				if (window.confirm(_('The file already exists. Allow URL updates to replace it?')))
+					return handleDomainListModalSave.apply(section, args);
+			}, function(error) {
+				if (error.name === 'NotFoundError')
+					return handleDomainListModalSave.apply(section, args);
+				ui.addNotification(null, E('p', {}, [ _('Could not check the destination file: %s').format(String(error)) ]), 'danger');
+			});
+		};
 
 		s = m.section(form.NamedSection, 'general', 'updns', _('Cache'));
 		o = s.option(form.Flag, 'cache_enabled', _('Enable Cache'),
@@ -1182,12 +1505,20 @@ return view.extend({
 				installDomainListToggle();
 				updateFallbackDragHandles(node);
 				updateRuntimeStatus(node);
+				refreshDomainListRows(node);
+				updateDomainListStatuses(node);
 
 				if (!statusPollRegistered) {
 					poll.add(function() {
 						return updateRuntimeStatus(document.querySelector('.cbi-map'));
 					}, 5);
 					statusPollRegistered = true;
+				}
+				if (!domainListStatusPollRegistered) {
+					poll.add(function() {
+						return updateDomainListStatuses(document.querySelector('.cbi-map'));
+					}, 10);
+					domainListStatusPollRegistered = true;
 				}
 
 				if (activeTabName) {

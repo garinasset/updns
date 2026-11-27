@@ -43,6 +43,14 @@ config domainlist
 	option name 'example-domains'
 	option file '/etc/updns/domainlists/example.txt'
 
+# URL lists use file as the destination and update_interval is measured in hours.
+# 0 disables periodic updates; a missing file is downloaded at startup.
+config domainlist
+	option name 'remote-domains'
+	option file '/etc/updns/domainlists/remote.txt'
+	option url 'https://example.com/domains.txt'
+	option update_interval '24'
+
 
 # Supported actions: ipv4+ipv6, ipv4only, ipv6only, nxdomain, zeroip.
 # nxdomain returns NXDOMAIN; zeroip (Zero-IP Blocking) returns 0.0.0.0 for A and :: for AAAA.

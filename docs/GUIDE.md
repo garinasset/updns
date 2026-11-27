@@ -109,9 +109,17 @@ LuCI 界面的「上游 DNS」选项卡用于配置可用的上游 DNS 服务器
 
 ### 域名列表
 
-LuCI 界面的「域名列表」选项卡对应 UCI 中的 `domainlist` 配置段，使用 `name` 和 `file` 字段。列表项由唯一名称和文件路径组成；规则通过列表名称引用文件。
+LuCI 界面的「域名列表」选项卡对应 UCI 中的 `domainlist` 配置段。列表项由唯一名称和文件路径组成；规则通过列表名称引用文件。
 
 - LuCI 的域名列表中可使用每行操作栏的排序按钮拖动调整顺序，点击“保存”或“保存并应用”后持久保存。域名列表排序不改变规则引用或规则匹配优先级；匹配优先级仍由规则列表的顺序决定。
+- 本地文件可选择或上传。文件在路由器上修改后，点击「重新读取」使新规则生效；建议写入临时文件后原子替换原文件，避免读取到未写完的内容。
+- 「资源 URL」来源需填写 HTTP/HTTPS 地址、保存目录和文件名。目录可选择 `/etc/updns/domainlists` 及其已有子目录。更新间隔单位为小时，默认为 24；0 禁用周期更新。启动时若文件不存在会尝试下载，失败后每 5 分钟重试；也可点击「立即更新」。
+- 配置使用 `file` 保存完整路径；URL 列表另外使用 `url` 和 `update_interval`。
+- 下载地址中的主机名使用系统 DNS 解析；请确保列表尚未下载时该主机名也能解析。
+- 更新无需重启服务：URL 下载并校验成功后原子替换文件，再切换内存索引；本地重新读取也先构建新索引。失败时保留已加载的规则。URL 文件限 32 MiB，只接受每行一个域名或以 `*` 开头的匹配模式；空列表和无效内容会被拒绝。内容未变化时不会重写文件。
+- URL 列表不能与其他列表使用相同路径。选择已有但未被其他列表引用的目标文件时，LuCI 会要求确认。配置变更仍需保存并应用；更新按钮操作的是当前运行服务的配置。
+- 状态显示最近一次操作的时间及结果；失败时还显示上次成功时间。状态仅保存在运行进程中，服务重启后清空。
+- 命令行可用 `updns -action domain-list-status` 查看 JSON 状态，或用 `updns -action domain-list-update -list '列表名称'` 异步发起单个列表更新。
 - 列表文件格式为每行一个域名。匹配不区分大小写，空行和以 `#` 开头的行会忽略。
 - 域名匹配时会匹配精确域名及其子域名:
 
@@ -329,7 +337,7 @@ config rule 'example_rule'
 | 运行状态   | 服务状态、缓存状态文件                                                                                                                            | 展示服务状态和缓存条目数，并定期刷新                                                                          |
 | 设置及端口 | `updns.general`：`enabled`、`port`、`use_local_resolv`、`local_resolv_file`、`query_strategy`                                         | 启停服务、监听端口、本地 resolver 和上游 DNS 选择策略                                                         |
 | 上游 DNS   | `updns.upstream`：`name`、`address`、`protocol`、`timeout`                                                                              | 管理 UDP/TCP/DoT/DoH 上游；可拖动调整自定义上游顺序，本地 resolver 自动生成项固定在顶部且不可编辑、删除或拖动 |
-| 域名列表   | `updns.domainlist`：`name`、`file`                                                                                                          | 上传或管理列表文件，供规则引用                                                                                |
+| 域名列表   | `updns.domainlist`：`name`、`file`，可选 `url`、`update_interval`                                                                          | 管理本地或 URL 列表，供规则引用                                                                               |
 | 缓存       | `updns.general`：`cache_enabled`、`cache_size`、`cache_rr`、`cache_prefetch`                                                              | 控制缓存、容量、查询类型和主动预取                                                                            |
 | 日志       | `updns.general`：`log_query`、`log_level`                                                                                                   | 控制查询日志和日志级别                                                                                        |
 | 规则       | `updns.rule`：`name`、`domain_match`、`domain_lists`、`upstreams`、`action`、`ipv4_nftsets`、`ipv6_nftsets`、`add_upstream_ips` | 设置匹配条件、上游、返回类型及 nftables 处理                                                                  |

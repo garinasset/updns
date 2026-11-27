@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -27,6 +28,50 @@ func TestMatchExact(t *testing.T) {
 			t.Errorf("matchPattern(%q, %q) = %v, want %v", tt.domain, tt.pattern, result, tt.expected)
 		}
 	}
+}
+
+func TestPrepareRemoteDomainListPatterns(t *testing.T) {
+	list, err := PrepareDomainList(strings.NewReader("# comment\n*.example.com\n*example.net\n"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewMatcher()
+	m.ReplaceDomainList("list", list)
+	if !m.Match("www.example.com", "list") || !m.Match("superexample.net", "list") {
+		t.Fatal("supported wildcard patterns did not match")
+	}
+	if _, err := PrepareDomainList(strings.NewReader("example.com\n<html>\n"), true); err == nil {
+		t.Fatal("invalid content should reject the entire list")
+	}
+}
+
+func TestConcurrentReplaceDomainList(t *testing.T) {
+	m := NewMatcher()
+	a, err := PrepareDomainList(strings.NewReader("a.example\n"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := PrepareDomainList(strings.NewReader("b.example\n"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ReplaceDomainList("list", a)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			m.Match("a.example", "list")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			m.ReplaceDomainList("list", b)
+			m.ReplaceDomainList("list", a)
+		}
+	}()
+	wg.Wait()
 }
 
 func TestMatchWildcard(t *testing.T) {

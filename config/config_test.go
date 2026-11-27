@@ -98,6 +98,57 @@ func TestDefaultConfig(t *testing.T) {
 	}
 }
 
+func TestRemoteDomainListConfiguration(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{"valid", "option name 'remote'\noption file '/etc/updns/domainlists/sub/list.txt'\noption url 'https://example.com/list'\noption update_interval '0'\n", false},
+		{"default interval", "option name 'remote'\noption file 'list.txt'\noption url 'https://example.com/list'\n", false},
+		{"legacy fields ignored", "option name 'remote'\noption file '/etc/updns/domainlists/sub/list.txt'\noption source 'local'\noption directory '/old'\noption filename 'old.txt'\noption url 'https://example.com/list'\n", false},
+		{"missing file", "option name 'remote'\noption url 'https://example.com/list'\n", true},
+		{"legacy directory and filename", "option name 'remote'\noption directory '/etc/updns/domainlists'\noption filename 'list.txt'\noption url 'https://example.com/list'\n", true},
+		{"invalid scheme", "option name 'remote'\noption file 'list.txt'\noption url 'file:///tmp/list'\n", true},
+		{"negative interval", "option name 'remote'\noption file 'list.txt'\noption url 'https://example.com/list'\noption update_interval '-1'\n", true},
+		{"duplicate path", "option name 'remote'\noption file 'list.txt'\noption url 'https://example.com/list'\nconfig domainlist\noption name 'local'\noption file '/etc/updns/domainlists/list.txt'\n", true},
+		{"shared local paths", "option name 'first'\noption file 'list.txt'\nconfig domainlist\noption name 'second'\noption file '/etc/updns/domainlists/list.txt'\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config")
+			if err := os.WriteFile(path, []byte("config domainlist\n"+tt.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadFromUCI(path)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("configuration error = %v", err)
+			}
+			if tt.name == "valid" && (cfg.DomainLists[0].File != "/etc/updns/domainlists/sub/list.txt" || cfg.DomainLists[0].UpdateInterval != 0) {
+				t.Fatalf("unexpected remote configuration: %#v", cfg.DomainLists[0])
+			}
+			if tt.name == "default interval" && cfg.DomainLists[0].UpdateInterval != 24 {
+				t.Fatalf("default interval = %d, want 24", cfg.DomainLists[0].UpdateInterval)
+			}
+			if tt.name == "legacy fields ignored" && cfg.DomainLists[0].File != "/etc/updns/domainlists/sub/list.txt" {
+				t.Fatalf("legacy fields changed file: %#v", cfg.DomainLists[0])
+			}
+			if !tt.wantErr {
+				if err := SaveToUCI(cfg, path); err != nil {
+					t.Fatal(err)
+				}
+				loaded, err := LoadFromUCI(path)
+				if err != nil {
+					t.Fatalf("round trip: %v", err)
+				}
+				if !reflect.DeepEqual(loaded.DomainLists, cfg.DomainLists) {
+					t.Fatalf("round trip lists: got %#v, want %#v", loaded.DomainLists, cfg.DomainLists)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadMissingUCIReportsError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing-updns")
 	cfg, err := LoadFromUCI(path)

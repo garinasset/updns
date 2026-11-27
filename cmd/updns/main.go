@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,8 +24,9 @@ import (
 
 var (
 	configFile  = flag.String("c", "/etc/config/updns", "Config file path")
-	action      = flag.String("action", "", "Action: start, stop, restart, reload, query")
+	action      = flag.String("action", "", "Action: start, stop, restart, reload, query, domain-list-status, domain-list-update")
 	domain      = flag.String("domain", "", "Domain to query (for query action)")
+	listName    = flag.String("list", "", "Domain list name")
 	verbose     = flag.Bool("verbose", false, "Verbose output")
 	useSyslog   = flag.Bool("syslog", false, "Write logs to syslog with per-level priorities")
 	showVersion bool
@@ -71,6 +73,24 @@ func main() {
 			fatalf("unexpected arguments for status action")
 		}
 		statusService()
+	case "domain-list-status", "domain-list-update":
+		if flag.NArg() != 0 || (*action == "domain-list-update" && strings.TrimSpace(*listName) == "") {
+			fatalf("domain-list-update requires -list and no positional arguments")
+		}
+		listAction := "status"
+		if *action == "domain-list-update" {
+			listAction = "update"
+		}
+		statuses, err := server.DomainListControl(listAction, *listName)
+		if err != nil {
+			fatalf("domain list %s failed: %v", listAction, err)
+		}
+		if statuses == nil {
+			statuses = []server.DomainListStatus{}
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(statuses); err != nil {
+			fatalf("write domain list status: %v", err)
+		}
 	case "":
 		if flag.NArg() == 0 {
 			printHelp(os.Stdout)
@@ -106,6 +126,8 @@ func printHelp(out io.Writer) {
 	fmt.Fprint(out, `Usage:
   updns status
   updns <domain> [type]
+  updns -action domain-list-status
+  updns -action domain-list-update -list <name>
   updns [options]
 
 Options:

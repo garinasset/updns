@@ -3,14 +3,25 @@ package rules
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"strings"
+	"sync"
+	"unicode"
+
+	"github.com/garinasset/updns/config"
+	"github.com/miekg/dns"
 )
 
 // Matcher handles domain matching logic similar to dnsmasq
 type Matcher struct {
+	mu          sync.RWMutex
 	domainLists map[string]*domainIndex
+}
+
+type PreparedDomainList struct {
+	index *domainIndex
+	Count int
 }
 
 // NewMatcher creates a new domain matcher
@@ -27,10 +38,7 @@ func (m *Matcher) LoadDomainList(filename string) error {
 
 // LoadDomainListAs loads a file and registers its patterns under a configured name.
 func (m *Matcher) LoadDomainListAs(name, filename string) error {
-	absPath := filename
-	if !strings.HasPrefix(filename, "/") {
-		absPath = filepath.Join("/etc/updns/domainlists", filename)
-	}
+	absPath := config.DomainListPath(filename)
 
 	file, err := os.Open(absPath)
 	if err != nil {
@@ -38,31 +46,75 @@ func (m *Matcher) LoadDomainListAs(name, filename string) error {
 	}
 	defer file.Close()
 
-	index := new(domainIndex)
-	scanner := bufio.NewScanner(file)
+	list, err := PrepareDomainList(file, false)
+	if err != nil {
+		return fmt.Errorf("error reading domain list %s: %w", absPath, err)
+	}
+	m.ReplaceDomainList(name, list)
+	return nil
+}
+
+// PrepareDomainList builds a complete immutable index before publishing it.
+func PrepareDomainList(r io.Reader, strict bool) (*PreparedDomainList, error) {
+	list := &PreparedDomainList{index: new(domainIndex)}
+	scanner := bufio.NewScanner(r)
+	lineNumber := 0
 	for scanner.Scan() {
+		lineNumber++
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		index.add(line)
+		if strict && !validPattern(line) {
+			return nil, fmt.Errorf("invalid domain pattern on line %d", lineNumber)
+		}
+		list.index.add(line)
+		list.Count++
 	}
 
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("error reading domain list %s: %w", absPath, err)
+		return nil, err
 	}
+	if strict && list.Count == 0 {
+		return nil, fmt.Errorf("domain list contains no patterns")
+	}
+	return list, nil
+}
 
-	m.domainLists[name] = index
-	return nil
+func validPattern(pattern string) bool {
+	domain := strings.TrimPrefix(pattern, "*")
+	if strings.HasPrefix(pattern, "*.") {
+		domain = strings.TrimPrefix(domain, ".")
+	}
+	if domain == "" || domain == "." {
+		return false
+	}
+	for _, c := range domain {
+		if !(unicode.IsLetter(c) || unicode.IsDigit(c) || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	_, ok := dns.IsDomainName(dns.Fqdn(domain))
+	return ok
+}
+
+func (m *Matcher) ReplaceDomainList(name string, list *PreparedDomainList) {
+	m.mu.Lock()
+	m.domainLists[name] = list.index
+	m.mu.Unlock()
 }
 
 // ClearDomainList removes a domain list from memory
 func (m *Matcher) ClearDomainList(filename string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.domainLists, filename)
 }
 
 // ClearAllDomainLists removes all domain lists from memory
 func (m *Matcher) ClearAllDomainLists() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.domainLists = make(map[string]*domainIndex)
 }
 
@@ -73,7 +125,9 @@ func (m *Matcher) ClearAllDomainLists() {
 //   - "*example.com" matches any domain ending in "example.com", including
 //     "example.com", "www.example.com" and "superexample.com"
 func (m *Matcher) Match(domain, listName string) bool {
+	m.mu.RLock()
 	index, exists := m.domainLists[listName]
+	m.mu.RUnlock()
 	if !exists {
 		return false
 	}

@@ -105,9 +105,17 @@ The LuCI **Upstream DNS** tab configures available servers using UCI `upstream` 
 
 ### Domain Lists
 
-The LuCI **Domain Lists** tab corresponds to UCI `domainlist` sections, using `name` and `file`. Each entry has a unique name and file path; rules reference the list by name.
+The LuCI **Domain Lists** tab corresponds to UCI `domainlist` sections. Each entry has a unique name and file path; rules reference the list by name.
 
 - Drag using the row's sorting control, then save or save/apply to persist the order. Domain-list order does not change rule references or matching priority; rule order determines priority.
+- Select or upload local files. After changing a file on the router, use **Re-read** to apply it; write to a temporary file and atomically replace the original to avoid reading incomplete content.
+- **Resource URL** lists require an HTTP/HTTPS URL, directory, and file name. The directory picker supports `/etc/updns/domainlists` and existing subdirectories. The interval is in hours, defaults to 24, and 0 disables periodic updates. A missing file is downloaded at startup; failures are retried every five minutes. **Update Now** triggers an individual update.
+- Configuration stores the full path in `file`; URL lists additionally use `url` and `update_interval`. The old `source`, `directory`, and `filename` fields are no longer used; manually combine the directory and file name into `file` before upgrading.
+- Download hostnames use the system DNS resolver; ensure the hostname can be resolved before the list has been downloaded.
+- Updates do not restart the service. URL downloads are validated before the file and in-memory index are replaced; re-reading a local file also builds a new index first. Failures retain the active rules. URL files are limited to 32 MiB, must contain domain patterns one per line, and cannot be empty. Unchanged content is not rewritten.
+- A URL list cannot share its path with another list. LuCI asks for confirmation before using an existing unreferenced destination file. Configuration changes still need save/apply; update buttons operate on the running configuration.
+- Status shows the latest attempt and result, including the previous successful time on failure. Status is kept in process memory and resets on restart.
+- Use `updns -action domain-list-status` to view JSON status, or `updns -action domain-list-update -list 'list name'` to queue a single update.
 - Files contain one domain per line. Matching is case-insensitive; blank lines and lines beginning with `#` are ignored.
 - Normal entries match the exact domain and its subdomains:
   - `example.com` matches `example.com` and `www.example.com`, but not `superexample.com`.
@@ -321,7 +329,7 @@ The entry is **Services → Turnout DNS**, at `/admin/services/updns`. The page 
 | Running Status    | Service status and cache status file                                                                                                              | Display service state and cache count, with periodic refresh                                                                                        |
 | Settings and Port | `updns.general`: `enabled`, `port`, `use_local_resolv`, `local_resolv_file`, `query_strategy`                                         | Service control, listening port, local resolvers, and upstream strategy                                                                             |
 | Upstream DNS      | `updns.upstream`: `name`, `address`, `protocol`, `timeout`                                                                              | Manage UDP/TCP/DoT/DoH upstreams; custom entries can be reordered, imported local entries stay at the top and cannot be edited, deleted, or dragged |
-| Domain Lists      | `updns.domainlist`: `name`, `file`                                                                                                          | Upload/manage files referenced by rules                                                                                                             |
+| Domain Lists      | `updns.domainlist`: `name`, `file`, optional `url` and `update_interval`                                                                     | Manage local or URL lists referenced by rules                                                                                                     |
 | Cache             | `updns.general`: `cache_enabled`, `cache_size`, `cache_rr`, `cache_prefetch`                                                              | Cache enablement, capacity, query types, and active prefetch                                                                                        |
 | Logging           | `updns.general`: `log_query`, `log_level`                                                                                                   | Query logging and severity                                                                                                                          |
 | Rules             | `updns.rule`: `name`, `domain_match`, `domain_lists`, `upstreams`, `action`, `ipv4_nftsets`, `ipv6_nftsets`, `add_upstream_ips` | Matching, upstreams, return types, and nftables handling                                                                                            |

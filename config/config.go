@@ -2,10 +2,14 @@ package config
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -53,8 +57,37 @@ type UpstreamDNS struct {
 
 // DomainList identifies a domain-list file by its unique configured name.
 type DomainList struct {
-	Name string
-	File string
+	Name           string
+	File           string
+	URL            string
+	UpdateInterval int
+}
+
+// DomainListPath resolves relative list paths against the OpenWrt list directory.
+func DomainListPath(path string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join("/etc/updns/domainlists", path)
+	}
+	return filepath.Clean(path)
+}
+
+func domainListPath(path string) (string, error) {
+	path = DomainListPath(path)
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err == nil {
+		return filepath.Join(dir, filepath.Base(path)), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return path, nil
 }
 
 // Rule represents a domain matching rule
@@ -177,6 +210,18 @@ func LoadFromUCI(configPath string) (*Config, error) {
 		case "domainlist":
 			name := strings.TrimSpace(optionOr(section, "name", ""))
 			file := optionOr(section, "file", optionOr(section, "path", ""))
+			listURL := strings.TrimSpace(optionOr(section, "url", ""))
+			interval := 0
+			if listURL != "" {
+				parsed, parseErr := url.Parse(listURL)
+				if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+					return nil, fmt.Errorf("domain list %q needs a valid HTTP or HTTPS URL without credentials", name)
+				}
+				interval, err = parseIntOption(section, "update_interval", 24)
+				if err != nil || interval < 0 || int64(interval) > int64((1<<63-1)/time.Hour) {
+					return nil, fmt.Errorf("domain list %q update_interval is out of range", name)
+				}
+			}
 			if name == "" || file == "" {
 				return nil, fmt.Errorf("domain list section %q needs a unique name and file", section.name)
 			}
@@ -185,7 +230,7 @@ func LoadFromUCI(configPath string) (*Config, error) {
 					return nil, fmt.Errorf("duplicate domain list name %q", name)
 				}
 			}
-			cfg.DomainLists = append(cfg.DomainLists, DomainList{Name: name, File: file})
+			cfg.DomainLists = append(cfg.DomainLists, DomainList{Name: name, File: file, URL: listURL, UpdateInterval: interval})
 		case "rule":
 			domainMatch, parseErr := parseBoolOption(section, "domain_match", true)
 			if parseErr != nil {
@@ -216,6 +261,24 @@ func LoadFromUCI(configPath string) (*Config, error) {
 	}
 
 	cfg.UpstreamDNS = nil
+	for i, list := range cfg.DomainLists {
+		for _, other := range cfg.DomainLists[:i] {
+			if list.URL == "" && other.URL == "" {
+				continue
+			}
+			path, err := domainListPath(list.File)
+			if err != nil {
+				return nil, fmt.Errorf("resolve domain list %q path: %w", list.Name, err)
+			}
+			otherPath, err := domainListPath(other.File)
+			if err != nil {
+				return nil, fmt.Errorf("resolve domain list %q path: %w", other.Name, err)
+			}
+			if path == otherPath {
+				return nil, fmt.Errorf("domain lists %q and %q use the same file", list.Name, other.Name)
+			}
+		}
+	}
 	for _, upstream := range upstreams {
 		cfg.UpstreamDNS = upsertUpstream(cfg.UpstreamDNS, upstream)
 	}
@@ -269,6 +332,10 @@ func SaveToUCI(cfg *Config, configPath string) error {
 		content.WriteString(fmt.Sprintf("\nconfig domainlist %s\n", strconv.Quote(list.Name)))
 		writeOption(&content, "name", list.Name)
 		writeOption(&content, "file", list.File)
+		if list.URL != "" {
+			writeOption(&content, "url", list.URL)
+			writeOption(&content, "update_interval", strconv.Itoa(list.UpdateInterval))
+		}
 	}
 	for _, rule := range cfg.Rules {
 		content.WriteString(fmt.Sprintf("\nconfig rule %s\n", strconv.Quote(rule.ID)))
