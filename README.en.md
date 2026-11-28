@@ -175,4 +175,4 @@ This license change does not retroactively alter licenses granted for previously
 
 OpenWrt binaries and their corresponding versioned source archives are available from the [download site](https://downloads.garinasset.com/updns/openwrt/).
 
-For paid technical support or custom development, contact contact@garinasset.com to discuss scope and fees.
+For paid technical support or custom development, contact contact@garinasset.com to discuss.

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](./README.en.md)
 
-道岔 DNS（Turnout DNS，应用名：`updns`） 是一个`OpenWrt`上的本地 DNS 服务器，与`dnsmasq`不同的是，`updns`提供了更灵活的 DNS 路由、 `NFT set`联动，除此之外它还支持 `DoT`、`DoH` 且拥有的 `主动预取`、 `广告拦截` 和 `DNS 审计` 能力。
+道岔 DNS（Turnout DNS，应用名：`updns`） 是一个`OpenWrt`上的本地 DNS 服务器，与`dnsmasq`不同的是，`updns`提供了更灵活的 DNS 路由、 `NFT set`联动，除此之外它还支持 `DoT`、`DoH` 且拥有 `主动预取`、 `广告拦截` 和 `DNS 审计` 能力。
 
 在你的`OpenWrt`网络，`updns`既可以被作为独立的本地 DNS 服务器，也可以被作为`dnsmasq`的上游。
 
@@ -175,4 +175,4 @@ apk add updns luci-app-updns luci-i18n-updns-zh-cn
 
 OpenWrt 二进制包及其对应的版本化源码归档可在[下载站](https://downloads.garinasset.com/updns/openwrt/)获取。
 
-如需付费技术支持或定制开发，请发送邮件至 contact@garinasset.com 洽谈；具体服务范围和费用另行约定。
+如需付费技术支持或定制开发，请发送邮件至 contact@garinasset.com 洽谈；

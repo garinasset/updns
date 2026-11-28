@@ -501,4 +501,4 @@ updns 的常规日志由 procd 收集，可通过 `logread` 查看。DNS 查询�
 
 OpenWrt 二进制包及其对应的版本化源码归档可在[下载站](https://downloads.garinasset.com/updns/openwrt/)获取。
 
-如需付费技术支持或定制开发，请发送邮件至 contact@garinasset.com 洽谈；具体服务范围和费用另行约定。
+如需付费技术支持或定制开发，请发送邮件至 contact@garinasset.com 洽谈。
