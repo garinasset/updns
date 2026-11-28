@@ -180,6 +180,25 @@ def restore_release(output: Path, release: str, public_key: bytes) -> dict:
             if hashlib.sha256(package).hexdigest() != entry["sha256"]:
                 raise ValueError(f"Published package checksum mismatch: {filename}")
             (directory / filename).write_bytes(package)
+    source = retained.get("source")
+    if source is not None:
+        filename = source.get("filename") if isinstance(source, dict) else None
+        digest = source.get("sha256") if isinstance(source, dict) else None
+        expected = f"updns-{retained['versions']['updns']}.tar.gz"
+        if (
+            filename != expected
+            or not isinstance(filename, str)
+            or not re.fullmatch(r"updns-[A-Za-z0-9._+~-]+\.tar\.gz", filename)
+            or not isinstance(digest, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", digest)
+        ):
+            raise ValueError(f"Invalid source archive entry for {release}")
+        source_data = fetch(f"{release}/source/{filename}")
+        if hashlib.sha256(source_data).hexdigest() != digest:
+            raise ValueError(f"Published source archive checksum mismatch: {filename}")
+        source_directory = release_dir / "source"
+        source_directory.mkdir()
+        (source_directory / filename).write_bytes(source_data)
     return retained
 
 
@@ -269,6 +288,20 @@ def publish():
         "pages_sha256": pages_digest(),
         "packages": {},
         "indexes": {},
+    }
+    source_filename = f"updns-{current['updns']}.tar.gz"
+    source_matches = list(inputs.rglob(source_filename))
+    if len(source_matches) != 1:
+        raise ValueError(
+            f"Expected one source archive {source_filename}, found {len(source_matches)}"
+        )
+    source_directory = output / RELEASE / "source"
+    source_directory.mkdir(parents=True)
+    source_destination = source_directory / source_filename
+    shutil.copyfile(source_matches[0], source_destination)
+    manifest["source"] = {
+        "filename": source_filename,
+        "sha256": hashlib.sha256(source_destination.read_bytes()).hexdigest(),
     }
     for arch in architectures:
         if not re.fullmatch(r"[a-z0-9_-]+", arch):

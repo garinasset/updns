@@ -8,7 +8,11 @@ fi
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 sdk=$(CDPATH= cd -- "$1" && pwd)
-source_archive="$sdk/dl/updns-1.0.0.tar.gz"
+version=$(sed -n 's/^PKG_VERSION:=//p' "$repo/openwrt/updns/Makefile")
+release=$(sed -n 's/^PKG_RELEASE:=//p' "$repo/openwrt/updns/Makefile")
+case "$version" in ''|*[!A-Za-z0-9._+-]*) exit 1 ;; esac
+case "$release" in ''|*[!A-Za-z0-9._+-]*) exit 1 ;; esac
+source_archive="$sdk/dl/updns-$version.tar.gz"
 package_feed="$sdk/feeds/packages/net/updns"
 luci_feed="$sdk/feeds/luci/applications/luci-app-updns"
 managed_feed_marker="$sdk/.updns-build-feed"
@@ -28,8 +32,11 @@ fi
 
 mkdir -p "$sdk/dl" "$sdk/feeds/packages/net" "$sdk/feeds/luci/applications"
 tar -czf "$source_archive" -C "$repo" \
-	--transform='s,^,updns-1.0.0/,' \
-	go.mod go.sum cmd config server resolver rules cache nftset logging
+	--exclude='*/__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
+	--transform="s,^,updns-$version/," \
+	LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md README.en.md Makefile go.mod go.sum \
+	cmd config server resolver rules cache nftset logging openwrt scripts docs
+cp "$source_archive" "$sdk/dl/updns-$version-r$release.tar.gz"
 
 if [ -e "$package_feed" ] || [ -e "$luci_feed" ]; then
 	if [ ! -f "$managed_feed_marker" ] || [ "$(cat "$managed_feed_marker")" != "updns-build-feed-v1" ]; then
@@ -41,6 +48,9 @@ fi
 
 cp -R "$repo/openwrt/updns" "$package_feed"
 cp -R "$repo/openwrt/luci-app-updns" "$luci_feed"
+mkdir -p "$luci_feed/root/usr/share/licenses/luci-app-updns"
+cp "$repo/LICENSE" "$luci_feed/root/usr/share/licenses/luci-app-updns/LICENSE"
+cp "$repo/NOTICE" "$luci_feed/root/usr/share/licenses/luci-app-updns/NOTICE"
 printf '%s\n' "updns-build-feed-v1" > "$managed_feed_marker"
 
 ./scripts/feeds update -i base packages luci

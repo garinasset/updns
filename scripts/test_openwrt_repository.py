@@ -101,6 +101,11 @@ class RepositoryTests(unittest.TestCase):
         return subprocess.CompletedProcess(args, 0)
 
     def build_inputs(self, sdk="25.12.6"):
+        source_directory = self.inputs / "source"
+        source_directory.mkdir(parents=True, exist_ok=True)
+        (source_directory / f"updns-{self.current['updns']}.tar.gz").write_bytes(
+            f"source for {self.current['updns']}".encode()
+        )
         for arch in self.architectures:
             directory = self.inputs / arch
             directory.mkdir(parents=True, exist_ok=True)
@@ -138,6 +143,16 @@ class RepositoryTests(unittest.TestCase):
         self.assertFalse((site / "openwrt/25.12.6").exists())
         manifest = json.loads((site / "openwrt/25.12/manifest.json").read_bytes())
         self.assertEqual(manifest["sdk_release"], "25.12.6")
+        source_filename = f"updns-{self.current['updns']}.tar.gz"
+        source_archive = site / "openwrt/25.12/source" / source_filename
+        self.assertEqual(
+            manifest["source"]["filename"],
+            source_filename,
+        )
+        self.assertEqual(
+            manifest["source"]["sha256"],
+            hashlib.sha256(source_archive.read_bytes()).hexdigest(),
+        )
         for arch in self.architectures:
             directory = site / "openwrt/25.12" / arch
             self.assertTrue((directory / "packages.adb").is_file())
@@ -255,6 +270,12 @@ class RepositoryTests(unittest.TestCase):
         repository.prepare()
         self.assertEqual((self.root / "github-output").read_text(), "publish=true\nbuild=true\n")
 
+    def test_publish_requires_matching_source_archive(self):
+        source = self.inputs / "source" / f"updns-{self.current['updns']}.tar.gz"
+        source.unlink()
+        with self.assertRaisesRegex(ValueError, "Expected one source archive"):
+            self.publish()
+
     def test_prepare_builds_changed_package_versions(self):
         self.seed_site(self.publish())
         self.current["updns"] = "1.0.0-r62"
@@ -284,6 +305,7 @@ class RepositoryTests(unittest.TestCase):
             ("25.12/manifest.json.sig", None),
             ("25.12/x86_64/packages.adb", "index checksum mismatch"),
             ("25.12/x86_64/updns-1.0.0-r61.apk", "package checksum mismatch"),
+            ("25.12/source/updns-1.0.0-r61.tar.gz", "source archive checksum mismatch"),
             ("signing.pem", "Signing key changed"),
         ):
             with self.subTest(path=path):

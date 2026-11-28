@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=updns
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=77
+PKG_RELEASE:=78
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=file://$(TOPDIR)/dl
@@ -10,7 +10,7 @@ PKG_HASH:=skip
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 
 PKG_MAINTAINER:=updns Community
-PKG_LICENSE:=LicenseRef-updns-License
+PKG_LICENSE:=MPL-2.0
 PKG_LICENSE_FILES:=LICENSE
 PKG_BUILD_DEPENDS:=golang/host
 PKG_BUILD_PARALLEL:=1
@@ -31,6 +31,7 @@ define Package/updns
   CATEGORY:=Network
   SUBMENU:=DNS
   TITLE:=updns upstream DNS server
+  URL:=https://github.com/garinasset/updns
   DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +nftables
 endef
 
@@ -89,6 +90,10 @@ define Package/updns/install
 	$(INSTALL_BIN) ./root/usr/libexec/updns-domainlists $(1)/usr/libexec/updns-domainlists
 	$(INSTALL_DIR) $(1)/usr/share/ucitrack
 	$(INSTALL_DATA) ./root/usr/share/ucitrack/updns.json $(1)/usr/share/ucitrack/updns.json
+	$(INSTALL_DIR) $(1)/usr/share/licenses/updns
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/LICENSE $(1)/usr/share/licenses/updns/LICENSE
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/NOTICE $(1)/usr/share/licenses/updns/NOTICE
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/THIRD_PARTY_NOTICES.md $(1)/usr/share/licenses/updns/THIRD_PARTY_NOTICES.md
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./root/etc/config/updns $(1)/etc/config/updns
 	$(INSTALL_DIR) $(1)/etc/updns/domainlists

@@ -493,8 +493,12 @@ updns 的常规日志由 procd 收集，可通过 `logread` 查看。DNS 查询�
 | OpenWrt 包和 LuCI      | `openwrt/`                                              | init 脚本、UCI 默认配置、界面、ACL 和翻译 |
 | 构建与部署             | `scripts/build-openwrt.sh`、`deploy.sh`、`Makefile` | 本机构建、SDK 打包和设备安装              |
 
-## 许可证
+## 许可证与商业支持
 
-[个人免费使用 · 商业使用需授权](../LICENSE)
+本项目按 [Mozilla Public License 2.0（MPL-2.0）](../LICENSE) 发布，允许个人及商业使用。分发或修改受 MPL 覆盖的代码时，请遵守许可证中关于保留声明和提供对应源代码的要求。第三方组件许可证见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
-本软件对个人非商业用途免费；任何商业使用须事先取得书面授权，详见 [LICENSE](../LICENSE)。
+本次许可切换不追溯改变已发布版本的既有授权；历史版本仍以其随附的许可证为准。
+
+OpenWrt 二进制包及其对应的版本化源码归档可在[下载站](https://downloads.garinasset.com/updns/openwrt/)获取。
+
+如需付费技术支持或定制开发，请发送邮件至 contact@garinasset.com 洽谈；具体服务范围和费用另行约定。

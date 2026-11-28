@@ -486,8 +486,12 @@ Per-query logs use `QUERY [CLI]` or `QUERY [SRV]`, then domain, query type, matc
 | OpenWrt packages and LuCI              | `openwrt/`                                              | Init, packaged UCI, UI, ACLs, and translations       |
 | Build and deployment                   | `scripts/build-openwrt.sh`, `deploy.sh`, `Makefile` | Local builds, SDK packaging, and installation        |
 
-## License
+## License and commercial support
 
-[Free for personal use · Commercial use requires authorization](../LICENSE)
+This project is distributed under the [Mozilla Public License 2.0 (MPL-2.0)](../LICENSE), which permits personal and commercial use. When distributing or modifying MPL-covered code, comply with the license requirements to retain notices and make the corresponding source available. Third-party component licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
-This software is free for personal, non-commercial use; any commercial use requires prior written authorization. See [LICENSE](../LICENSE) (Chinese) for details.
+This license change does not retroactively alter licenses granted for previously distributed versions; those versions remain subject to the license accompanying them.
+
+OpenWrt binaries and their corresponding versioned source archives are available from the [download site](https://downloads.garinasset.com/updns/openwrt/).
+
+For paid technical support or custom development, contact contact@garinasset.com to discuss scope and fees.

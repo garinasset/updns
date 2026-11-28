@@ -27,7 +27,7 @@
 | [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | 国际化翻译格式，维护简体中文界面文本                                              |
 | [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | 代码托管与版本管理                                                                |
 | [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD 自动化，将代码变更自动部署到生产服务器                                      |
-| [![License](<https://img.shields.io/badge/License-%E4%B8%AA%E4%BA%BA%E5%85%8D%E8%B4%B9%20%C2%B7%20%E5%95%86%E7%94%A8%E9%9C%80%E6%8E%88%E6%9D%83-D22128>)](./LICENSE)   | 软件许可证：个人免费使用，商业使用需授权                                          |
+| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0，允许商业使用                                           |
 
 ## 🚀 工作流程
 
@@ -167,8 +167,12 @@ apk add updns luci-app-updns luci-i18n-updns-zh-cn
 [DoT RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) ·
 [DoH RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484)
 
-## 许可证
+## 许可证与商业支持
 
-[个人免费使用 · 商业使用需授权](./LICENSE)
+本项目按 [Mozilla Public License 2.0（MPL-2.0）](./LICENSE) 发布，允许个人及商业使用。分发或修改受 MPL 覆盖的代码时，请遵守许可证中关于保留声明和提供对应源代码的要求。第三方组件许可证见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
-本软件对个人非商业用途免费；任何商业使用须事先取得书面授权，详见 [LICENSE](./LICENSE)。
+本次许可切换不追溯改变已发布版本的既有授权；历史版本仍以其随附的许可证为准。
+
+OpenWrt 二进制包及其对应的版本化源码归档可在[下载站](https://downloads.garinasset.com/updns/openwrt/)获取。
+
+如需付费技术支持或定制开发，请发送邮件至 contact@garinasset.com 洽谈；具体服务范围和费用另行约定。

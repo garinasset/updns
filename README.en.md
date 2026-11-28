@@ -27,7 +27,7 @@ On your OpenWrt network, updns can run as a standalone local DNS server or as th
 | [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | Internationalization format for Simplified Chinese UI text                                                        |
 | [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | Source hosting and version control                                                                                |
 | [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD automation for automatically deploying code changes to the production server                                |
-| [![License](<https://img.shields.io/badge/License-Personal%20Free%20%C2%B7%20Commercial%20Licensing-D22128>)](./LICENSE)                                               | Software license: free for personal use, commercial use requires authorization                                    |
+| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0; commercial use is permitted                                                           |
 
 ## 🚀 Workflow
 
@@ -167,8 +167,12 @@ See [docs/GUIDE.en.md](./docs/GUIDE.en.md) for complete functionality, build and
 [DoT RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) ·
 [DoH RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484)
 
-## License
+## License and commercial support
 
-[Free for personal use · Commercial use requires authorization](./LICENSE)
+This project is distributed under the [Mozilla Public License 2.0 (MPL-2.0)](./LICENSE), which permits personal and commercial use. When distributing or modifying MPL-covered code, comply with the license requirements to retain notices and make the corresponding source available. Third-party component licenses are listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
-This software is free for personal, non-commercial use; any commercial use requires prior written authorization. See [LICENSE](./LICENSE) (Chinese) for details.
+This license change does not retroactively alter licenses granted for previously distributed versions; those versions remain subject to the license accompanying them.
+
+OpenWrt binaries and their corresponding versioned source archives are available from the [download site](https://downloads.garinasset.com/updns/openwrt/).
+
+For paid technical support or custom development, contact contact@garinasset.com to discuss scope and fees.
