@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,6 +14,25 @@ import (
 	"github.com/miekg/dns"
 	"github.com/rivo/uniseg"
 )
+
+func TestUnavailableStatusFrame(t *testing.T) {
+	err := fmt.Errorf("read status response: %w", errors.New("connection lost\x1b[31m"))
+	for _, width := range []int{45, 80} {
+		frame, offset, _, last, region := unavailableStatusFrame(err, width, 8)
+		for _, want := range []string{"SERVICE", "Unavailable", "connection lost", "Cache", "Ranking", "Retrying every 1s"} {
+			if !strings.Contains(frame, want) {
+				t.Errorf("width %d: missing %q in %s", width, want, frame)
+			}
+		}
+		if strings.Contains(frame, "\x1b[31m") || offset != 0 || last != 0 || region != (statusRegion{}) {
+			t.Errorf("width %d: unsafe or scrollable unavailable frame: %s", width, frame)
+		}
+	}
+	frame, _, _, _, _ := unavailableStatusFrame(err, 20, 7)
+	if !strings.Contains(frame, "Terminal too small") {
+		t.Fatalf("missing small terminal notice: %s", frame)
+	}
+}
 
 func TestStatusFrameScrollsAndClampsAfterRefresh(t *testing.T) {
 	status := &server.ServiceStatus{Port: 53, CacheEnabled: true, CacheSize: 64, CacheTypes: []uint16{dns.TypeA}}

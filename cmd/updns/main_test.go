@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,6 +11,19 @@ import (
 	"github.com/garinasset/updns/server"
 	"github.com/miekg/dns"
 )
+
+func TestWriteUnavailableStatusOutput(t *testing.T) {
+	var output bytes.Buffer
+	writeUnavailableStatusOutput(&output, errors.New("connection refused"))
+	for _, want := range []string{"SERVICE", "Unavailable", "connection refused", "CACHE", "CACHE HIT RANKING"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("missing %q: %s", want, output.String())
+		}
+	}
+	if strings.Contains(output.String(), "Running") || strings.Contains(output.String(), "Showing 0 of 0") {
+		t.Errorf("unavailable status presents misleading data: %s", output.String())
+	}
+}
 
 func TestQueryPathReportsMixedAddressFamilyResults(t *testing.T) {
 	results := []*server.QueryResult{

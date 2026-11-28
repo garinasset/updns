@@ -266,20 +266,34 @@ func clearState() {
 }
 
 func statusService() {
-	status, err := server.RunningServiceStatus(true)
-	if err != nil {
-		if server.ControlSocketUnavailable(err) {
-			fatalf("service is not running or its control socket is unavailable: %v", err)
-		}
-		fatalf("cannot read service status: %v", err)
-	}
 	if isInteractiveStatus(os.Stdin, os.Stdout) {
-		if err := interactiveStatus(os.Stdin, os.Stdout, status); err != nil {
+		if err := interactiveStatus(os.Stdin, os.Stdout); err != nil {
 			fatalf("status display failed: %v", err)
 		}
 		return
 	}
+	status, err := server.RunningServiceStatus(true)
+	if err != nil {
+		writeUnavailableStatusOutput(os.Stdout, err)
+		os.Exit(1)
+	}
 	writeStatusOutput(os.Stdout, status)
+}
+
+func writeUnavailableStatusOutput(out io.Writer, err error) {
+	out = &layoutWriter{Writer: out, width: adaptiveBoxWidth(out)}
+	fmt.Fprintln(out)
+	writeBoxTop(out)
+	writeSection(out, "SERVICE")
+	writeField(out, "Status", "Unavailable")
+	writeField(out, "Error", err.Error())
+	writeSection(out, "CACHE")
+	writeField(out, "Status", "Unavailable")
+	writeSection(out, "CACHE HIT RANKING")
+	fmt.Fprintf(out, "%sUnavailable\n", boxPrefix)
+	fmt.Fprintln(out, "│")
+	writeBoxBottom(out)
+	fmt.Fprintln(out)
 }
 
 func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {

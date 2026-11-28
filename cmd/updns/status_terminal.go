@@ -156,7 +156,7 @@ func readStatusKeys(in io.Reader, events chan<- statusInput, done <-chan struct{
 	}
 }
 
-func interactiveStatus(in, out *os.File, status *server.ServiceStatus) (resultErr error) {
+func interactiveStatus(in, out *os.File) (resultErr error) {
 	state, err := term.MakeRaw(int(in.Fd()))
 	if err != nil {
 		return fmt.Errorf("enter terminal mode: %w", err)
@@ -190,6 +190,15 @@ func interactiveStatus(in, out *os.File, status *server.ServiceStatus) (resultEr
 	}
 	updates := make(chan statusResult, 1)
 	fetching := false
+	var status *server.ServiceStatus
+	statusErr := errors.New("Waiting for service status")
+	fetch := func() {
+		fetching = true
+		go func() {
+			next, err := server.RunningServiceStatus(true)
+			updates <- statusResult{status: next, err: err}
+		}()
+	}
 	offset, page, maxOffset := 0, 1, 0
 	var region statusRegion
 	dragging, dragOffset := false, 0
@@ -198,7 +207,14 @@ func interactiveStatus(in, out *os.File, status *server.ServiceStatus) (resultEr
 		if err != nil {
 			return fmt.Errorf("read terminal size: %w", err)
 		}
-		frame, currentOffset, currentPage, currentMax, currentRegion := statusFrame(status, width, height, offset)
+		var frame string
+		var currentOffset, currentPage, currentMax int
+		var currentRegion statusRegion
+		if statusErr != nil {
+			frame, currentOffset, currentPage, currentMax, currentRegion = unavailableStatusFrame(statusErr, width, height)
+		} else {
+			frame, currentOffset, currentPage, currentMax, currentRegion = statusFrame(status, width, height, offset)
+		}
 		offset, page, maxOffset = currentOffset, currentPage, currentMax
 		region = currentRegion
 		if _, err := io.WriteString(out, frame); err != nil {
@@ -209,6 +225,7 @@ func interactiveStatus(in, out *os.File, status *server.ServiceStatus) (resultEr
 	if err := draw(); err != nil {
 		return err
 	}
+	fetch()
 	for {
 		select {
 		case input := <-events:
@@ -276,23 +293,56 @@ func interactiveStatus(in, out *os.File, status *server.ServiceStatus) (resultEr
 			}
 		case <-ticker.C:
 			if !fetching {
-				fetching = true
-				go func() {
-					next, err := server.RunningServiceStatus(true)
-					updates <- statusResult{status: next, err: err}
-				}()
+				fetch()
 			}
 		case update := <-updates:
 			fetching = false
-			if update.err != nil {
-				return fmt.Errorf("refresh service status: %w", update.err)
+			status, statusErr = update.status, update.err
+			if statusErr != nil {
+				dragging = false
 			}
-			status = update.status
 			if err := draw(); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+func unavailableStatusFrame(err error, width, height int) (string, int, int, int, statusRegion) {
+	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + 1 + rankingHitWidth + rankingRightPadding + 3
+	if width < minWidth || height < 8 {
+		return "\x1b[H\x1b[2J" + fitStatusLine("Terminal too small; resize or press q", width), 0, 1, 0, statusRegion{}
+	}
+	boxWidth := width - 1
+	border := "╭─ SERVICE " + strings.Repeat("─", boxWidth-uniseg.StringWidth("╭─ SERVICE ")-1) + "╮"
+	bottom := "╰" + strings.Repeat("─", boxWidth-2) + "╯"
+	root := err
+	unwrapped := false
+	for errors.Unwrap(root) != nil {
+		root = errors.Unwrap(root)
+		unwrapped = true
+	}
+	message := cleanText(err.Error())
+	if unwrapped {
+		message = cleanText(root.Error()) + ": " + message
+	}
+	var fields bytes.Buffer
+	out := &layoutWriter{Writer: &fields, width: boxWidth - 2}
+	writeField(out, "Status", "Unavailable")
+	writeField(out, "Error", truncateStatusDomain(message, max(1, boxWidth-19)))
+	writeField(out, "Cache", "Unavailable")
+	writeField(out, "Ranking", "Unavailable")
+	lines := strings.Split(strings.TrimSuffix(fields.String(), "\n"), "\n")
+	var frame strings.Builder
+	frame.WriteString("\x1b[H\x1b[2J")
+	for i, line := range append(append([]string{border}, lines...), bottom) {
+		fmt.Fprintf(&frame, "\x1b[%d;1H%s", i+1, line)
+		if i > 0 && i <= len(lines) {
+			frame.WriteString(strings.Repeat(" ", max(0, boxWidth-1-uniseg.StringWidth(line))) + "│")
+		}
+	}
+	fmt.Fprintf(&frame, "\x1b[%d;1H%s", len(lines)+3, fitStatusLine("q quit | Retrying every 1s", boxWidth))
+	return frame.String(), 0, 1, 0, statusRegion{}
 }
 
 func statusFrame(status *server.ServiceStatus, width, height, offset int) (string, int, int, int, statusRegion) {
