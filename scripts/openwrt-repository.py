@@ -111,11 +111,35 @@ def previous(public_key=None):
 def prepare():
     old = previous()
     current = versions()
-    build = (
-        old is None
-        or old["versions"] != current
-        or old.get("sdk_release") != SDK_RELEASE
-    )
+    architectures = json.loads(os.environ["ARCHITECTURES"])
+    if (
+        not isinstance(architectures, list)
+        or not architectures
+        or "x86_64" not in architectures
+        or any(not isinstance(arch, str) or not re.fullmatch(r"[a-z0-9_-]+", arch)
+               for arch in architectures)
+        or len(set(architectures)) != len(architectures)
+    ):
+        raise ValueError("Invalid architecture list")
+    old_architectures = set(old["packages"]) if old else set()
+    if old_architectures - set(architectures):
+        raise ValueError("Published architectures missing from target list")
+    sdk_changed = old is None or old.get("sdk_release") != SDK_RELEASE
+    backend_changed = old is None or old["versions"]["updns"] != current["updns"]
+    luci_changed = old is None or old["versions"]["luci"] != current["luci"]
+    backend_architectures = [
+        arch for arch in architectures
+        if sdk_changed or backend_changed or arch not in old_architectures
+    ]
+    build_luci = sdk_changed or luci_changed
+    build_source = backend_changed or not old.get("source")
+    reuse_backend_source = bool(backend_architectures and old and not backend_changed)
+    if reuse_backend_source and not old.get("source"):
+        raise ValueError("Published backend source is missing; increase the backend version")
+    source_sha = old["source"]["sha256"] if reuse_backend_source else ""
+    if source_sha and not re.fullmatch(r"[a-f0-9]{64}", source_sha):
+        raise ValueError("Invalid published backend source checksum")
+    build = bool(backend_architectures or build_luci or build_source)
     page_data = fetch("pages.json", allow_missing=True)
     published_pages = (
         json.loads(page_data)["pages_sha256"] if page_data is not None
@@ -125,6 +149,12 @@ def prepare():
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"publish={'true' if changed else 'false'}\n")
         output.write(f"build={'true' if build else 'false'}\n")
+        output.write(f"backend_architectures={json.dumps(backend_architectures, separators=(',', ':'))}\n")
+        output.write(f"build_backend={'true' if backend_architectures else 'false'}\n")
+        output.write(f"build_luci={'true' if build_luci else 'false'}\n")
+        output.write(f"build_source={'true' if build_source else 'false'}\n")
+        output.write(f"reuse_backend_source={'true' if reuse_backend_source else 'false'}\n")
+        output.write(f"source_sha256={source_sha}\n")
     print("Package versions:", current)
     print("SDK release:", SDK_RELEASE)
     print("Published versions:", old["versions"] if old else "none")
@@ -267,6 +297,11 @@ def publish():
     if old:
         if old["public_key_sha256"] != key_digest:
             raise ValueError("Signing key changed; refusing to replace the trusted repository")
+        expected_source_sha = os.environ.get("EXPECTED_BACKEND_SOURCE_SHA256", "")
+        if expected_source_sha and old.get("source", {}).get("sha256") != expected_source_sha:
+            raise ValueError("Backend build source does not match signed published manifest")
+        if set(old["packages"]) - set(architectures):
+            raise ValueError("Published architectures missing from target list")
         for group, new in current.items():
             comparison = subprocess.check_output(
                 [apk, "version", "-t", old["versions"][group], new], text=True
@@ -290,15 +325,24 @@ def publish():
         "indexes": {},
     }
     source_filename = f"updns-{current['updns']}.tar.gz"
-    source_matches = list(inputs.rglob(source_filename))
-    if len(source_matches) != 1:
-        raise ValueError(
-            f"Expected one source archive {source_filename}, found {len(source_matches)}"
-        )
     source_directory = output / RELEASE / "source"
     source_directory.mkdir(parents=True)
     source_destination = source_directory / source_filename
-    shutil.copyfile(source_matches[0], source_destination)
+    if old and old["versions"]["updns"] == current["updns"] and old.get("source"):
+        entry = old["source"]
+        if entry["filename"] != source_filename:
+            raise ValueError("Published source filename does not match its version")
+        data = fetch(f"{RELEASE}/source/{source_filename}")
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise ValueError("Published source archive checksum mismatch")
+        source_destination.write_bytes(data)
+    else:
+        source_matches = list(inputs.rglob(source_filename))
+        if len(source_matches) != 1:
+            raise ValueError(
+                f"Expected one source archive {source_filename}, found {len(source_matches)}"
+            )
+        shutil.copyfile(source_matches[0], source_destination)
     manifest["source"] = {
         "filename": source_filename,
         "sha256": hashlib.sha256(source_destination.read_bytes()).hexdigest(),
@@ -312,21 +356,22 @@ def publish():
         for name, group in PACKAGES.items():
             filename = f"{name}-{current[group]}.apk"
             destination = directory / filename
-            if (
+            reusable = (
                 old
                 and old.get("sdk_release") == SDK_RELEASE
-                and arch in old["packages"]
                 and old["versions"][group] == current[group]
-            ):
-                entry = old["packages"][arch][name]
+            )
+            if reusable and (arch in old["packages"] or group == "luci"):
+                old_arch = arch if arch in old["packages"] else sorted(old["packages"])[0]
+                entry = old["packages"][old_arch][name]
                 if entry["filename"] != filename:
                     raise ValueError("Published package filename does not match its version")
-                data = fetch(f"{RELEASE}/{arch}/{filename}")
+                data = fetch(f"{RELEASE}/{old_arch}/{filename}")
                 if hashlib.sha256(data).hexdigest() != entry["sha256"]:
                     raise ValueError(f"Published package checksum mismatch: {filename}")
                 destination.write_bytes(data)
             else:
-                build_arch = arch if group == "updns" else "x86_64"
+                build_arch = arch if group == "updns" else "luci"
                 matches = list((inputs / build_arch).rglob(filename))
                 if len(matches) != 1:
                     raise ValueError(f"Expected one {filename} for {build_arch}, found {len(matches)}")

@@ -27,7 +27,7 @@
 | [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | 国际化翻译格式，维护简体中文界面文本                                              |
 | [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | 代码托管与版本管理                                                                |
 | [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD 自动化，将代码变更自动部署到生产服务器                                      |
-| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0，允许商业使用                                           |
+| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0                                         |
 
 ## 🚀 工作流程
 

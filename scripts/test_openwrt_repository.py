@@ -107,11 +107,11 @@ class RepositoryTests(unittest.TestCase):
             f"source for {self.current['updns']}".encode()
         )
         for arch in self.architectures:
-            directory = self.inputs / arch
-            directory.mkdir(parents=True, exist_ok=True)
             for name, group in repository.PACKAGES.items():
                 if group == "luci" and arch != "x86_64":
                     continue
+                directory = self.inputs / (arch if group == "updns" else "luci")
+                directory.mkdir(parents=True, exist_ok=True)
                 version = self.current[group]
                 (directory / f"{name}-{version}.apk").write_text(json.dumps({
                     "info": {
@@ -134,6 +134,12 @@ class RepositoryTests(unittest.TestCase):
             path.relative_to(site / "openwrt").as_posix(): path.read_bytes()
             for path in (site / "openwrt").rglob("*") if path.is_file()
         })
+
+    def plan(self):
+        values = dict(line.split("=", 1) for line in
+                      (self.root / "github-output").read_text().splitlines())
+        values["backend_architectures"] = json.loads(values["backend_architectures"])
+        return values
 
     def test_custom_domain_and_series(self):
         self.assertEqual(repository.BASE_URL, "https://downloads.garinasset.com/updns/openwrt")
@@ -166,7 +172,7 @@ class RepositoryTests(unittest.TestCase):
                 if group == "luci":
                     self.assertEqual(
                         package.read_bytes(),
-                        (self.inputs / "x86_64" / filename).read_bytes(),
+                        (self.inputs / "luci" / filename).read_bytes(),
                     )
 
     def test_same_series_replaces_superseded_packages(self):
@@ -174,7 +180,7 @@ class RepositoryTests(unittest.TestCase):
         self.seed_site(first)
         self.current["updns"] = "1.0.0-r62"
         self.build_inputs()
-        rebuilt_luci = self.inputs / "x86_64/luci-app-updns-1.0.41-r1.apk"
+        rebuilt_luci = self.inputs / "luci/luci-app-updns-1.0.41-r1.apk"
         data = json.loads(rebuilt_luci.read_bytes())
         data["build_id"] = "unpublished-rebuild"
         rebuilt_luci.write_text(json.dumps(data))
@@ -218,30 +224,40 @@ class RepositoryTests(unittest.TestCase):
                 self.assertEqual(json.loads(package.read_bytes())["sdk"], "25.12.7")
 
     def test_prepare_detects_sdk_change_without_package_version_change(self):
-        old = {"versions": dict(self.current), "sdk_release": "25.12.5"}
+        old = {"versions": dict(self.current), "sdk_release": "25.12.5",
+               "packages": dict.fromkeys(self.architectures),
+               "source": {"sha256": "a" * 64}}
         with patch.object(repository, "previous", return_value=old):
             repository.prepare()
-        self.assertEqual((self.root / "github-output").read_text(), "publish=true\nbuild=true\n")
+        self.assertEqual(self.plan()["backend_architectures"], self.architectures)
+        self.assertEqual(self.plan()["build_luci"], "true")
+        self.assertEqual(self.plan()["reuse_backend_source"], "true")
 
     def test_prepare_skips_unchanged_publication(self):
         old = {
             "versions": dict(self.current),
             "sdk_release": "25.12.6",
             "pages_sha256": repository.pages_digest(),
+            "packages": dict.fromkeys(self.architectures),
+            "source": {"filename": "existing"},
         }
         with patch.object(repository, "previous", return_value=old):
             repository.prepare()
-        self.assertEqual((self.root / "github-output").read_text(), "publish=false\nbuild=false\n")
+        self.assertEqual(self.plan()["publish"], "false")
+        self.assertEqual(self.plan()["build"], "false")
 
     def test_prepare_detects_page_template_changes(self):
         old = {
             "versions": dict(self.current),
             "sdk_release": "25.12.6",
             "pages_sha256": "old-template",
+            "packages": dict.fromkeys(self.architectures),
+            "source": {"filename": "existing"},
         }
         with patch.object(repository, "previous", return_value=old):
             repository.prepare()
-        self.assertEqual((self.root / "github-output").read_text(), "publish=true\nbuild=false\n")
+        self.assertEqual(self.plan()["publish"], "true")
+        self.assertEqual(self.plan()["build"], "false")
 
     def test_style_publication_preserves_package_bytes(self):
         first = self.publish()
@@ -264,11 +280,14 @@ class RepositoryTests(unittest.TestCase):
         self.seed_site(site)
         with patch.object(repository, "pages_digest", return_value="new-template"):
             repository.prepare()
-        self.assertEqual((self.root / "github-output").read_text(), "publish=false\nbuild=false\n")
+        self.assertEqual(self.plan()["publish"], "false")
+        self.assertEqual(self.plan()["build"], "false")
 
     def test_prepare_publishes_new_series(self):
         repository.prepare()
-        self.assertEqual((self.root / "github-output").read_text(), "publish=true\nbuild=true\n")
+        self.assertEqual(self.plan()["backend_architectures"], self.architectures)
+        self.assertEqual(self.plan()["build_luci"], "true")
+        self.assertEqual(self.plan()["build_source"], "true")
 
     def test_publish_requires_matching_source_archive(self):
         source = self.inputs / "source" / f"updns-{self.current['updns']}.tar.gz"
@@ -280,7 +299,75 @@ class RepositoryTests(unittest.TestCase):
         self.seed_site(self.publish())
         self.current["updns"] = "1.0.0-r62"
         repository.prepare()
-        self.assertEqual((self.root / "github-output").read_text(), "publish=true\nbuild=true\n")
+        self.assertEqual(self.plan()["backend_architectures"], self.architectures)
+        self.assertEqual(self.plan()["build_luci"], "false")
+        self.assertEqual(self.plan()["build_source"], "true")
+
+    def test_luci_only_build_reuses_backend_and_source(self):
+        first = self.publish()
+        self.seed_site(first)
+        self.current["luci"] = "1.0.41-r2"
+        self.build_inputs()
+        for arch in self.architectures:
+            (self.inputs / arch / "updns-1.0.0-r61.apk").unlink()
+        (self.inputs / "source/updns-1.0.0-r61.tar.gz").unlink()
+        repository.prepare()
+        self.assertEqual(self.plan()["backend_architectures"], [])
+        self.assertEqual(self.plan()["build_luci"], "true")
+        self.assertEqual(self.plan()["build_source"], "false")
+        self.assertEqual(self.plan()["reuse_backend_source"], "false")
+        site = self.publish()
+        for arch in self.architectures:
+            directory = site / "openwrt/25.12" / arch
+            self.assertEqual(
+                (directory / "updns-1.0.0-r61.apk").read_bytes(),
+                (first / "openwrt/25.12" / arch / "updns-1.0.0-r61.apk").read_bytes(),
+            )
+            self.assertTrue((directory / "luci-app-updns-1.0.41-r2.apk").exists())
+            self.assertFalse((directory / "luci-app-updns-1.0.41-r1.apk").exists())
+        self.assertEqual(
+            (site / "openwrt/25.12/source/updns-1.0.0-r61.tar.gz").read_bytes(),
+            (first / "openwrt/25.12/source/updns-1.0.0-r61.tar.gz").read_bytes(),
+        )
+
+    def test_added_architecture_builds_only_missing_backend(self):
+        first = self.publish()
+        self.seed_site(first)
+        self.architectures.append("mips_24kc")
+        self.build_inputs()
+        with patch.dict(os.environ, {"ARCHITECTURES": json.dumps(self.architectures)}):
+            repository.prepare()
+            self.assertEqual(self.plan()["backend_architectures"], ["mips_24kc"])
+            self.assertEqual(self.plan()["build_luci"], "false")
+            self.assertEqual(self.plan()["build_source"], "false")
+            self.assertEqual(self.plan()["reuse_backend_source"], "true")
+            site = self.publish()
+        directory = site / "openwrt/25.12/mips_24kc"
+        self.assertTrue((directory / "updns-1.0.0-r61.apk").exists())
+        self.assertEqual(
+            (directory / "luci-app-updns-1.0.41-r1.apk").read_bytes(),
+            (first / "openwrt/25.12/x86_64/luci-app-updns-1.0.41-r1.apk").read_bytes(),
+        )
+
+    def test_prepare_rejects_removed_architecture(self):
+        self.seed_site(self.publish())
+        with patch.dict(os.environ, {"ARCHITECTURES": '["x86_64"]'}):
+            with self.assertRaisesRegex(ValueError, "Published architectures missing"):
+                repository.prepare()
+
+    def test_luci_only_publish_rejects_tampered_source(self):
+        self.seed_site(self.publish())
+        self.current["luci"] = "1.0.41-r2"
+        self.build_inputs()
+        self.web["25.12/source/updns-1.0.0-r61.tar.gz"] = b"tampered"
+        with self.assertRaisesRegex(ValueError, "source archive checksum mismatch"):
+            self.publish()
+
+    def test_publish_rejects_backend_source_digest_not_in_signed_manifest(self):
+        self.seed_site(self.publish())
+        with patch.dict(os.environ, {"EXPECTED_BACKEND_SOURCE_SHA256": "a" * 64}):
+            with self.assertRaisesRegex(ValueError, "does not match signed published manifest"):
+                self.publish()
 
     def test_pages_update_preserves_all_release_series(self):
         self.seed_site(self.publish())
@@ -347,7 +434,8 @@ class RepositoryTests(unittest.TestCase):
         self.web["25.12/manifest.json.sig"] = repository.sign(data, str(self.key))
         del self.web["pages.json"]
         repository.prepare()
-        self.assertEqual((self.root / "github-output").read_text(), "publish=true\nbuild=false\n")
+        self.assertEqual(self.plan()["publish"], "true")
+        self.assertEqual(self.plan()["build"], "false")
         with patch.dict(os.environ, {"OUTPUT_DIR": str(self.root / "legacy")}), \
                 patch("sys.stderr") as stderr:
             repository.update_pages()
@@ -471,7 +559,7 @@ class RepositoryTests(unittest.TestCase):
             self.publish()
 
     def test_wrong_noarch_metadata_is_rejected(self):
-        package = self.inputs / "x86_64/luci-app-updns-1.0.41-r1.apk"
+        package = self.inputs / "luci/luci-app-updns-1.0.41-r1.apk"
         data = json.loads(package.read_bytes())
         data["info"]["arch"] = "x86_64"
         package.write_text(json.dumps(data))
@@ -479,7 +567,7 @@ class RepositoryTests(unittest.TestCase):
             self.publish()
 
     def test_missing_shared_package_is_rejected(self):
-        (self.inputs / "x86_64/luci-i18n-updns-zh-cn-1.0.41-r1.apk").unlink()
+        (self.inputs / "luci/luci-i18n-updns-zh-cn-1.0.41-r1.apk").unlink()
         with self.assertRaisesRegex(ValueError, "Expected one luci-i18n"):
             self.publish()
 

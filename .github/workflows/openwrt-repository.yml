@@ -36,21 +36,22 @@ jobs:
     outputs:
       publish: ${{ steps.versions.outputs.publish }}
       build: ${{ steps.versions.outputs.build }}
+      build_backend: ${{ steps.versions.outputs.build_backend }}
+      backend_architectures: ${{ steps.versions.outputs.backend_architectures }}
+      build_luci: ${{ steps.versions.outputs.build_luci }}
+      build_source: ${{ steps.versions.outputs.build_source }}
+      reuse_backend_source: ${{ steps.versions.outputs.reuse_backend_source }}
+      source_sha256: ${{ steps.versions.outputs.source_sha256 }}
       architectures: ${{ steps.matrix.outputs.architectures }}
     steps:
       - uses: actions/checkout@v7
-      - name: Compare with published package versions
-        id: versions
-        run: python3 scripts/openwrt-repository.py prepare
       - name: Get the OpenWrt target definitions
-        if: steps.versions.outputs.build == 'true'
         uses: actions/checkout@v7
         with:
           repository: openwrt/openwrt
           ref: v${{ env.OPENWRT_RELEASE }}
           path: openwrt-source
       - name: Select Go-compatible package architectures
-        if: steps.versions.outputs.build == 'true'
         id: matrix
         working-directory: openwrt-source
         run: |
@@ -62,47 +63,101 @@ jobs:
           grep -qx x86_64 "$RUNNER_TEMP/architectures"
           architectures=$(jq -Rsc 'split("\n") | map(select(length > 0))' "$RUNNER_TEMP/architectures")
           echo "architectures=$architectures" >> "$GITHUB_OUTPUT"
+      - name: Compare with published package versions
+        id: versions
+        env:
+          ARCHITECTURES: ${{ steps.matrix.outputs.architectures }}
+        run: python3 scripts/openwrt-repository.py prepare
 
-  build:
-    if: needs.prepare.outputs.build == 'true'
-    needs: prepare
+  build_backend:
+    if: >-
+      ${{ !cancelled() && needs.prepare.outputs.build_backend == 'true' &&
+          (needs.build_source.result == 'success' ||
+           (needs.prepare.outputs.build_source == 'false' && needs.build_source.result == 'skipped')) }}
+    needs: [prepare, build_source]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(needs.prepare.outputs.architectures) }}
+        arch: ${{ fromJSON(needs.prepare.outputs.backend_architectures) }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: needs.prepare.outputs.build_source == 'true'
+        with:
+          name: source
+          path: ${{ runner.temp }}/source
+      - name: Fetch previously published backend source
+        if: needs.prepare.outputs.reuse_backend_source == 'true'
+        env:
+          SOURCE_SHA256: ${{ needs.prepare.outputs.source_sha256 }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^PKG_VERSION:=//p' openwrt/updns/Makefile)
+          release=$(sed -n 's/^PKG_RELEASE:=//p' openwrt/updns/Makefile)
+          series="${OPENWRT_RELEASE%.*}"
+          mkdir -p "$RUNNER_TEMP/source"
+          curl --fail --location --silent --show-error \
+            "$PAGE_URL/openwrt/$series/source/updns-$version-r$release.tar.gz" \
+            -o "$RUNNER_TEMP/source/updns-$version-r$release.tar.gz"
+          printf '%s  %s\n' "$SOURCE_SHA256" "$RUNNER_TEMP/source/updns-$version-r$release.tar.gz" | sha256sum --check
       - name: Build with the matching official SDK
         env:
           ARCH: ${{ matrix.arch }}
-          MODE: ${{ matrix.arch == 'x86_64' && 'all' || 'backend' }}
         run: |
           set -eu
           image="ghcr.io/openwrt/sdk:${ARCH}-${OPENWRT_RELEASE}"
           docker pull "$image"
+          version=$(sed -n 's/^PKG_VERSION:=//p' openwrt/updns/Makefile)
+          release=$(sed -n 's/^PKG_RELEASE:=//p' openwrt/updns/Makefile)
           docker run --name openwrt-build -v "$GITHUB_WORKSPACE:/src:ro" \
-            "$image" sh /src/scripts/build-openwrt-ci.sh /src /builder "$MODE"
+            -v "$RUNNER_TEMP/source/updns-$version-r$release.tar.gz:/backend-source.tar.gz:ro" \
+            -e UPDNS_SOURCE_ARCHIVE=/backend-source.tar.gz \
+            "$image" sh /src/scripts/build-openwrt-ci.sh /src /builder backend
           mkdir -p "$RUNNER_TEMP/packages"
           docker cp "openwrt-build:/builder/bin/packages/$ARCH/." "$RUNNER_TEMP/packages/"
-          if [ "$ARCH" = x86_64 ]; then
-            version=$(sed -n 's/^PKG_VERSION:=//p' openwrt/updns/Makefile)
-            release=$(sed -n 's/^PKG_RELEASE:=//p' openwrt/updns/Makefile)
-            mkdir -p "$RUNNER_TEMP/source"
-            docker cp "openwrt-build:/builder/dl/updns-$version-r$release.tar.gz" "$RUNNER_TEMP/source/"
-          fi
           find "$RUNNER_TEMP/packages" -name 'updns-*.apk' -print | grep .
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.arch }}
-          path: ${{ runner.temp }}/packages/**/*.apk
+          path: ${{ runner.temp }}/packages/**/updns-*.apk
           if-no-files-found: error
           retention-days: 1
+
+  build_luci:
+    if: needs.prepare.outputs.build_luci == 'true'
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build LuCI with the x86_64 SDK
+        run: |
+          set -eu
+          image="ghcr.io/openwrt/sdk:x86_64-${OPENWRT_RELEASE}"
+          docker pull "$image"
+          docker run --name openwrt-build -v "$GITHUB_WORKSPACE:/src:ro" \
+            "$image" sh /src/scripts/build-openwrt-ci.sh /src /builder luci
+          mkdir -p "$RUNNER_TEMP/packages"
+          docker cp "openwrt-build:/builder/bin/packages/x86_64/." "$RUNNER_TEMP/packages/"
       - uses: actions/upload-artifact@v7
-        if: matrix.arch == 'x86_64'
+        with:
+          name: luci
+          path: ${{ runner.temp }}/packages/**/luci*-updns*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  build_source:
+    if: needs.prepare.outputs.build_source == 'true'
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create backend source archive
+        run: sh scripts/build-openwrt-ci.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/source-sdk" source
+      - uses: actions/upload-artifact@v7
         with:
           name: source
-          path: ${{ runner.temp }}/source/*.tar.gz
+          path: ${{ runner.temp }}/source-sdk/dl/*-r*.tar.gz
           if-no-files-found: error
           retention-days: 1
 
@@ -110,9 +165,13 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
           needs.prepare.outputs.publish == 'true' &&
-          (needs.build.result == 'success' ||
-           (needs.prepare.outputs.build == 'false' && needs.build.result == 'skipped')) }}
-    needs: [prepare, build]
+          (needs.build_backend.result == 'success' ||
+           (needs.prepare.outputs.build_backend == 'false' && needs.build_backend.result == 'skipped')) &&
+          (needs.build_luci.result == 'success' ||
+           (needs.prepare.outputs.build_luci == 'false' && needs.build_luci.result == 'skipped')) &&
+          (needs.build_source.result == 'success' ||
+           (needs.prepare.outputs.build_source == 'false' && needs.build_source.result == 'skipped')) }}
+    needs: [prepare, build_backend, build_luci, build_source]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -142,6 +201,7 @@ jobs:
           OUTPUT_DIR: ${{ runner.temp }}/site
           ARCHITECTURES: ${{ needs.prepare.outputs.architectures }}
           BUILD_PACKAGES: ${{ needs.prepare.outputs.build }}
+          EXPECTED_BACKEND_SOURCE_SHA256: ${{ needs.prepare.outputs.source_sha256 }}
         run: |
           set -eu
           test -n "$APK_SIGNING_KEY"

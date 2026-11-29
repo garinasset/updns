@@ -355,7 +355,7 @@ function isNXDomainSelected() {
 	return !!block && block.value !== 'none';
 }
 
-function hideAndClearOptionForNXDomain(option, key) {
+function hideOptionForLocalAnswer(option) {
 	var renderFrame = option.renderFrame;
 	option.renderFrame = function(section_id, in_table) {
 		var frame = renderFrame.apply(this, arguments);
@@ -363,7 +363,10 @@ function hideAndClearOptionForNXDomain(option, key) {
 			frame.style.display = 'none';
 		return frame;
 	};
+}
 
+function hideAndClearOptionForNXDomain(option, key) {
+	hideOptionForLocalAnswer(option);
 	var write = option.write;
 	option.write = function(section_id) {
 		if (isNXDomainSelected()) {
@@ -1431,6 +1434,7 @@ return view.extend({
 		o.value('ipv6only', _('IPv6 Only'));
 		o.default = 'ipv4+ipv6';
 		o.modalonly = true;
+		hideOptionForLocalAnswer(o);
 		o.cfgvalue = function(section_id) {
 			var action = uci.get('updns', section_id, 'action');
 			return isLocalAnswerAction(action) || !action ? 'ipv4+ipv6' : action;
