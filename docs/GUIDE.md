@@ -372,7 +372,7 @@ config rule 'example_rule'
 
 ### 本机开发
 
-需要 Go 1.21 或更高版本。在 macOS/Linux 开发机上执行；本机编译的二进制用于开发和检查，不可直接安装到路由器。
+需要 Go 1.26 或更高版本。在 macOS/Linux 开发机上执行；本机编译的二进制用于开发和检查，不可直接安装到路由器。
 
 ```sh
 make build

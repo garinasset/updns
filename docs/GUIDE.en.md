@@ -366,7 +366,7 @@ When changing the page, check UCI fields, rpcd ACLs, and backend behavior togeth
 
 ### Local Development
 
-Requires Go 1.21 or later. Run on a macOS/Linux development machine; the locally built binary is for development/checks and cannot be installed directly on the router.
+Requires Go 1.26 or later. Run on a macOS/Linux development machine; the locally built binary is for development/checks and cannot be installed directly on the router.
 
 ```sh
 make build

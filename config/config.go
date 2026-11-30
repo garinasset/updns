@@ -245,7 +245,7 @@ func LoadFromUCI(configPath string) (*Config, error) {
 			var ecs *netip.Prefix
 			if value := optionOr(section, "ecs", ""); value != "" {
 				prefix, parseErr := netip.ParsePrefix(value)
-				if parseErr != nil || prefix.Addr().Is4In6() {
+				if parseErr != nil || prefix.Addr().Is4In6() || !validPrefixBits(value) {
 					return nil, fmt.Errorf("invalid ECS CIDR %q for rule %q", value, section.name)
 				}
 				prefix = prefix.Masked()
@@ -301,6 +301,21 @@ func LoadFromUCI(configPath string) (*Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// validPrefixBits rejects CIDR mask lengths with a sign or leading zeros,
+// which netip.ParsePrefix only rejects itself since Go 1.22.
+func validPrefixBits(prefix string) bool {
+	bits := prefix[strings.LastIndexByte(prefix, '/')+1:]
+	if bits == "" || (len(bits) > 1 && bits[0] == '0') {
+		return false
+	}
+	for _, c := range bits {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // SaveToUCI serializes configuration using OpenWrt's UCI syntax.

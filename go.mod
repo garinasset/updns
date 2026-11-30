@@ -1,6 +1,6 @@
 module github.com/garinasset/updns
 
-go 1.21
+go 1.26
 
 require (
 	github.com/miekg/dns v1.1.56

@@ -530,6 +530,7 @@ func TestRuleECSConfiguration(t *testing.T) {
 		{"192.0.2.1", "", false},
 		{"192.0.2.1/33", "", false},
 		{"192.0.2.1/01", "", false},
+		{"192.0.2.1/+24", "", false},
 		{"2001:db8::/129", "", false},
 		{"2001:db8::/064", "", false},
 		{"::192.000.2.1/96", "", false},
