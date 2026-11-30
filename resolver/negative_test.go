@@ -51,7 +51,7 @@ func TestNegativeSOATTLNormalization(t *testing.T) {
 			if err := r.RegisterUpstream(&config.UpstreamDNS{Name: "test", Protocol: "udp", Address: address, Timeout: 1}); err != nil {
 				t.Fatal(err)
 			}
-			response, err := r.Resolve(context.Background(), "www.example.", tt.qtype, "test")
+			response, err := r.Resolve(context.Background(), "www.example.", tt.qtype, "test", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

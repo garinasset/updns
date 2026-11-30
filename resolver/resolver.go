@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -116,7 +117,7 @@ func (r *Resolver) ReplaceUpstreamsWithPrefix(prefix string, upstreams []*config
 }
 
 // Resolve performs DNS resolution against a specific upstream
-func (r *Resolver) Resolve(ctx context.Context, domain string, queryType uint16, upstreamName string) (*dns.Msg, error) {
+func (r *Resolver) Resolve(ctx context.Context, domain string, queryType uint16, upstreamName string, ecs *netip.Prefix) (*dns.Msg, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -130,7 +131,7 @@ func (r *Resolver) Resolve(ctx context.Context, domain string, queryType uint16,
 		return nil, ErrUpstreamDown
 	}
 
-	resp, err := r.query(ctx, domain, queryType, upstream)
+	resp, err := r.query(ctx, domain, queryType, upstream, ecs)
 	r.record(ctx, upstreamName, err)
 	return resp, err
 }
@@ -207,7 +208,7 @@ func allUpstreamsFailed(domain string, failures []string, allNotReady bool) erro
 
 // ResolveMultiple queries upstreams in order and returns the first valid
 // final response, whatever its RCODE.
-func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType uint16, upstreamNames []string) (*dns.Msg, string, error) {
+func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
 	if len(upstreamNames) == 0 {
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
@@ -218,7 +219,7 @@ func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		resp, err := r.Resolve(ctx, domain, queryType, name)
+		resp, err := r.Resolve(ctx, domain, queryType, name, ecs)
 		if err == nil {
 			return resp, name, nil
 		}
@@ -236,7 +237,7 @@ func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType
 
 // ResolveConcurrent queries all upstreams at once and returns the first valid
 // final response, whatever its RCODE; the remaining queries are canceled.
-func (r *Resolver) ResolveConcurrent(ctx context.Context, domain string, queryType uint16, upstreamNames []string) (*dns.Msg, string, error) {
+func (r *Resolver) ResolveConcurrent(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
 	if len(upstreamNames) == 0 {
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
@@ -251,7 +252,7 @@ func (r *Resolver) ResolveConcurrent(ctx context.Context, domain string, queryTy
 	respChan := make(chan answer, len(upstreamNames))
 	for _, name := range upstreamNames {
 		go func(upstreamName string) {
-			resp, err := r.Resolve(ctx, domain, queryType, upstreamName)
+			resp, err := r.Resolve(ctx, domain, queryType, upstreamName, ecs)
 			respChan <- answer{resp, upstreamName, err}
 		}(name)
 	}
@@ -297,10 +298,11 @@ func upstreamFailure(name string, response *dns.Msg, err error) string {
 }
 
 // query performs the actual DNS query based on protocol
-func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, upstream *config.UpstreamDNS) (*dns.Msg, error) {
+func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, upstream *config.UpstreamDNS, ecs *netip.Prefix) (*dns.Msg, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(domain), queryType)
 	msg.RecursionDesired = true
+	addECS(msg, ecs)
 
 	timeout := time.Duration(upstream.Timeout) * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -341,7 +343,24 @@ func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, u
 		msg = new(dns.Msg)
 		msg.SetQuestion(next, queryType)
 		msg.RecursionDesired = true
+		addECS(msg, ecs)
 	}
+}
+
+func addECS(msg *dns.Msg, prefix *netip.Prefix) {
+	if prefix == nil {
+		return
+	}
+	subnet := prefix.Masked()
+	family := uint16(2)
+	if subnet.Addr().Is4() {
+		family = 1
+	}
+	msg.SetEdns0(1232, false)
+	msg.IsEdns0().Option = append(msg.IsEdns0().Option, &dns.EDNS0_SUBNET{
+		Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: uint8(subnet.Bits()),
+		Address: net.IP(subnet.Addr().AsSlice()),
+	})
 }
 
 func (r *Resolver) exchange(ctx context.Context, msg *dns.Msg, upstream *config.UpstreamDNS, timeout time.Duration) (*dns.Msg, error) {

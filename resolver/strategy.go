@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +45,7 @@ func (r *Resolver) ClearSelection() {
 }
 
 // ResolveStrategy bypasses group re-evaluation when refreshing a known path.
-func (r *Resolver) ResolveStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, preferred string) (*dns.Msg, string, error) {
+func (r *Resolver) ResolveStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, preferred string, ecs *netip.Prefix) (*dns.Msg, string, error) {
 	if !strategy.Valid() {
 		return nil, "", fmt.Errorf("invalid query strategy %q", strategy)
 	}
@@ -52,7 +53,7 @@ func (r *Resolver) ResolveStrategy(ctx context.Context, domain string, queryType
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
 	if slices.Contains(names, preferred) {
-		response, err := r.Resolve(ctx, domain, queryType, preferred)
+		response, err := r.Resolve(ctx, domain, queryType, preferred, ecs)
 		if err == nil {
 			return response, preferred, nil
 		}
@@ -63,7 +64,7 @@ func (r *Resolver) ResolveStrategy(ctx context.Context, domain string, queryType
 		if len(remaining) == 0 {
 			return nil, "", allUpstreamsFailed(domain, []string{upstreamFailure(preferred, response, err)}, notReady(preferred, err))
 		}
-		fallback, winner, fallbackErr := r.resolveStrategy(ctx, domain, queryType, remaining, strategy)
+		fallback, winner, fallbackErr := r.resolveStrategy(ctx, domain, queryType, remaining, strategy, ecs)
 		if fallbackErr != nil {
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
@@ -73,26 +74,26 @@ func (r *Resolver) ResolveStrategy(ctx context.Context, domain string, queryType
 		}
 		return fallback, winner, nil
 	}
-	return r.resolveStrategy(ctx, domain, queryType, names, strategy)
+	return r.resolveStrategy(ctx, domain, queryType, names, strategy, ecs)
 }
 
-func (r *Resolver) resolveStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy) (*dns.Msg, string, error) {
+func (r *Resolver) resolveStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, ecs *netip.Prefix) (*dns.Msg, string, error) {
 	switch strategy {
 	case config.StrategyStrict:
-		return r.ResolveMultiple(ctx, domain, queryType, names)
+		return r.ResolveMultiple(ctx, domain, queryType, names, ecs)
 	case config.StrategyConcurrent:
-		return r.ResolveConcurrent(ctx, domain, queryType, names)
+		return r.ResolveConcurrent(ctx, domain, queryType, names, ecs)
 	default:
-		return r.resolveOptimal(ctx, domain, queryType, names)
+		return r.resolveOptimal(ctx, domain, queryType, names, ecs)
 	}
 }
 
-func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType uint16, names []string) (*dns.Msg, string, error) {
+func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType uint16, names []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	if len(names) == 1 {
-		return r.ResolveMultiple(ctx, domain, queryType, names)
+		return r.ResolveMultiple(ctx, domain, queryType, names, ecs)
 	}
 	key := selectionKey(names)
 	r.selectionMu.Lock()
@@ -117,7 +118,7 @@ func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType 
 		r.mu.RUnlock()
 		delay = selectionDelay(latency, delay)
 	}
-	response, winner, elapsed, competed, err := r.resolveTimed(ctx, domain, queryType, names, preferred, delay)
+	response, winner, elapsed, competed, err := r.resolveTimed(ctx, domain, queryType, names, preferred, delay, ecs)
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
@@ -129,7 +130,7 @@ func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType 
 				state.latency = elapsed
 			}
 			state.revision++
-		} else if err != nil && state.revision == revision {
+		} else if state.revision == revision {
 			state.preferred = ""
 		}
 	}
@@ -147,7 +148,7 @@ func selectionDelay(latency, timeout time.Duration) time.Duration {
 
 // resolveTimed retains the original request when the delay triggers hedging.
 // Each response carries latency measured from its own upstream request start.
-func (r *Resolver) resolveTimed(ctx context.Context, domain string, queryType uint16, names []string, preferred string, delay time.Duration) (*dns.Msg, string, time.Duration, bool, error) {
+func (r *Resolver) resolveTimed(ctx context.Context, domain string, queryType uint16, names []string, preferred string, delay time.Duration, ecs *netip.Prefix) (*dns.Msg, string, time.Duration, bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {
@@ -163,7 +164,7 @@ func (r *Resolver) resolveTimed(ctx context.Context, domain string, queryType ui
 			pending++
 			go func(name string) {
 				start := time.Now()
-				response, err := r.Resolve(ctx, domain, queryType, name)
+				response, err := r.Resolve(ctx, domain, queryType, name, ecs)
 				answers <- answer{response, name, time.Since(start), err}
 			}(name)
 		}

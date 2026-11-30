@@ -59,7 +59,7 @@ func TestFirstValidResponseWinsWhateverRcode(t *testing.T) {
 				if concurrent {
 					resolve = r.ResolveConcurrent
 				}
-				response, winner, err := resolve(context.Background(), "www.example.", dns.TypeA, []string{"first", "later"})
+				response, winner, err := resolve(context.Background(), "www.example.", dns.TypeA, []string{"first", "later"}, nil)
 				if err != nil || winner != "first" || response == nil {
 					t.Fatalf("first valid response did not win: winner=%s response=%v err=%v", winner, response, err)
 				}
@@ -98,7 +98,7 @@ func TestConcurrentWinnerIsFirstValidResponse(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	response, winner, err := r.ResolveConcurrent(context.Background(), "www.example.", dns.TypeA, []string{"slow", "fast"})
+	response, winner, err := r.ResolveConcurrent(context.Background(), "www.example.", dns.TypeA, []string{"slow", "fast"}, nil)
 	if err != nil || winner != "fast" || response.Rcode != dns.RcodeNameError {
 		t.Fatalf("winner=%s response=%v err=%v", winner, response, err)
 	}
@@ -135,7 +135,7 @@ func TestInvalidResponsesFallThroughToFailure(t *testing.T) {
 			if concurrent {
 				resolve = r.ResolveConcurrent
 			}
-			response, _, err := resolve(context.Background(), "www.example.", dns.TypeA, []string{"refused", "mismatch"})
+			response, _, err := resolve(context.Background(), "www.example.", dns.TypeA, []string{"refused", "mismatch"}, nil)
 			if err == nil || response != nil {
 				t.Fatalf("invalid responses won: response=%v err=%v", response, err)
 			}
@@ -163,7 +163,7 @@ func TestCancellationIsNotAResponse(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			go func() { <-started; cancel() }()
-			response, _, err := resolve(ctx, "www.example.", dns.TypeA, []string{"silent"})
+			response, _, err := resolve(ctx, "www.example.", dns.TypeA, []string{"silent"}, nil)
 			if !errors.Is(err, context.Canceled) || response != nil {
 				t.Fatalf("cancellation: response=%v err=%v", response, err)
 			}
@@ -188,7 +188,7 @@ func TestNXDOMAINCNAMEIsFinalWithoutTerminalQuery(t *testing.T) {
 	if err := r.RegisterUpstream(&config.UpstreamDNS{Name: "test", Protocol: "udp", Address: address, Timeout: 1}); err != nil {
 		t.Fatal(err)
 	}
-	response, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "test")
+	response, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "test", nil)
 	if err != nil || response.Rcode != dns.RcodeNameError || len(response.Answer) != 1 || calls.Load() != 1 {
 		t.Fatalf("response=%v err=%v calls=%d", response, err, calls.Load())
 	}

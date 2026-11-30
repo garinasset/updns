@@ -838,6 +838,7 @@ func (s *Server) resolveQueryForRoute(ctx context.Context, domain string, queryT
 	var err error
 
 	var upstreamNames []string
+	var ecs *netip.Prefix
 	if matchedRule == nil {
 		// Use default upstreams
 		defaults := s.upstreamsSnapshot()
@@ -852,8 +853,9 @@ func (s *Server) resolveQueryForRoute(ctx context.Context, domain string, queryT
 
 	} else {
 		upstreamNames = matchedRule.Upstreams
+		ecs = matchedRule.ECS
 	}
-	resp, result.UsedUpstream, err = s.resolver.ResolveStrategy(ctx, domain, queryType, upstreamNames, s.cfg.QueryStrategy, preferred)
+	resp, result.UsedUpstream, err = s.resolver.ResolveStrategy(ctx, domain, queryType, upstreamNames, s.cfg.QueryStrategy, preferred, ecs)
 
 	if err != nil || resp == nil {
 		rule := failureRule(result)

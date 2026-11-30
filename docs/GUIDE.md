@@ -199,6 +199,7 @@ LuCI 界面的「规则」区域用于配置域名匹配、广告拦截、DNS �
 - 规则按顺序评估，命中第一条适用规则即停止。一个规则可引用多个域名列表，命中其中任一个列表即满足域名条件。LuCI 支持拖动普通规则排序；
 - 在规则的“如果域名匹配”下拉框中选择“不执行匹配（兜底规则）”（对应 `domain_match='0'`），该规则将被视为兜底规则，兜底规则最多一条且总是在普通规则之后执行。没有兜底规则且请求未命中普通规则时，以整个当前上游列表作为候选组；本地 resolver 按解析文件顺序排在自定义上游之前，自定义上游按配置顺序排列。仅严格顺序策略按此顺序逐个尝试；动态调度和并发查询不保证本地 resolver 优先胜出。本地记录、有效缓存及 HTTPS/SVCB 绑定仍按相应机制处理。
 - 命中普通规则或兜底规则后，只使用该规则引用的上游；上游为空或全部失败时，不再自动改用整个上游列表。HTTPS/SVCB 有效绑定可按绑定规则选择上游。有效 DNS 错误码响应也可胜出，不等同于传输失败。
+- 规则可选填 `ecs`，例如 `203.0.113.0/24` 或 `2001:db8::/32`。查询上游时（包括 CNAME 后续查询和缓存预取）附加该网段，主机位会被屏蔽；该网段会发送给上游，请注意隐私。留空时不附加，客户端传入的 ECS 不会转发。本地应答和缓存命中不查询上游；HTTPS/SVCB 绑定使用实际选用的上游规则的 ECS。选择拦截时 LuCI 隐藏并清除 ECS。
 - 规则（`nxdomain`、`zeroip` 除外）可选择一个或多个上游 DNS，并按需指定用于存储 IPv4、IPv6 解析结果的 nftables set，实现 DNS 解析结果与 NFT Set 联动。服务进程重启或重新加载配置时，相关集合会被清空，并根据规则重新动态写入解析结果。
 - 规则还可将其引用的上游 DNS 端点 IP 地址加入对应的 nftables set。对于使用主机名指定的端点（包括 DoH URL 中的主机名），updns 会自动解析并定期刷新其 IP 地址。新解析出的地址会追加到集合中，但不会自动从共享集合中移除旧地址。此功能可为透明代理或路由规则提供匹配条件；updns 不会自行配置代理或流量路由，也不能单独保证避免 DNS 泄漏。端点主机名解析使用系统 resolver，需结合系统 DNS、路由及防火墙配置评估实际解析路径。
 
@@ -340,7 +341,7 @@ config rule 'example_rule'
 | 域名列表   | `updns.domainlist`：`name`、`file`，可选 `url`、`update_interval`                                                                          | 管理本地或 URL 列表，供规则引用                                                                               |
 | 缓存       | `updns.general`：`cache_enabled`、`cache_size`、`cache_rr`、`cache_prefetch`                                                              | 控制缓存、容量、查询类型和主动预取                                                                            |
 | 日志       | `updns.general`：`log_query`、`log_level`                                                                                                   | 控制查询日志和日志级别                                                                                        |
-| 规则       | `updns.rule`：`name`、`domain_match`、`domain_lists`、`upstreams`、`action`、`ipv4_nftsets`、`ipv6_nftsets`、`add_upstream_ips` | 设置匹配条件、上游、返回类型及 nftables 处理                                                                  |
+| 规则       | `updns.rule`：`name`、`domain_match`、`domain_lists`、`upstreams`、`ecs`、`action`、`ipv4_nftsets`、`ipv6_nftsets`、`add_upstream_ips` | 设置匹配条件、上游、ECS、返回类型及 nftables 处理                                                                  |
 
 新安装默认 `enabled=0`，服务进程不启动，开机自启禁用；默认端口 `153`、使用本地 resolver、并发查询（`query_strategy=2`）、缓存启用且容量为 `2048`、主动预取启用、查询日志关闭。
 

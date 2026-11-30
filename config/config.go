@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -96,6 +97,7 @@ type Rule struct {
 	IgnoreDomainMatch bool
 	DomainLists       []string // Domain list names to match against
 	Upstreams         []string // References to UpstreamDNS.Name
+	ECS               *netip.Prefix
 	Action            string   // ipv4+ipv6, ipv4only, ipv6only, nxdomain, zeroip
 	IPv4NFTSets       []string // nftset names for IPv4 results
 	IPv6NFTSets       []string // nftset names for IPv6 results
@@ -240,6 +242,15 @@ func LoadFromUCI(configPath string) (*Config, error) {
 			if parseErr != nil {
 				return nil, fmt.Errorf("invalid add_upstream_ips for rule %q: %w", section.name, parseErr)
 			}
+			var ecs *netip.Prefix
+			if value := optionOr(section, "ecs", ""); value != "" {
+				prefix, parseErr := netip.ParsePrefix(value)
+				if parseErr != nil || prefix.Addr().Is4In6() {
+					return nil, fmt.Errorf("invalid ECS CIDR %q for rule %q", value, section.name)
+				}
+				prefix = prefix.Masked()
+				ecs = &prefix
+			}
 			if !domainMatch {
 				for _, existing := range cfg.Rules {
 					if existing.IgnoreDomainMatch {
@@ -252,6 +263,7 @@ func LoadFromUCI(configPath string) (*Config, error) {
 				IgnoreDomainMatch: !domainMatch,
 				DomainLists:       listOption(section, "domain_lists", "domain_list", "lists"),
 				Upstreams:         listOption(section, "upstreams", "upstream"),
+				ECS:               ecs,
 				Action:            optionOr(section, "action", "ipv4+ipv6"),
 				IPv4NFTSets:       listOption(section, "ipv4_nftsets", "ipv4_nftset"),
 				IPv6NFTSets:       listOption(section, "ipv6_nftsets", "ipv6_nftset"),
@@ -343,6 +355,9 @@ func SaveToUCI(cfg *Config, configPath string) error {
 		writeOption(&content, "domain_match", boolString(!rule.IgnoreDomainMatch))
 		writeList(&content, "domain_lists", rule.DomainLists)
 		writeList(&content, "upstreams", rule.Upstreams)
+		if rule.ECS != nil {
+			writeOption(&content, "ecs", rule.ECS.String())
+		}
 		writeList(&content, "ipv4_nftsets", rule.IPv4NFTSets)
 		writeList(&content, "ipv6_nftsets", rule.IPv6NFTSets)
 		writeOption(&content, "add_upstream_ips", boolString(rule.AddUpstreamIPs))

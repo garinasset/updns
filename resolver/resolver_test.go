@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +31,7 @@ func TestGetMinTTLUsesAllAnswerRecords(t *testing.T) {
 
 func TestResolveMultipleReportsUpstreamFailures(t *testing.T) {
 	r := NewResolver(0)
-	_, _, err := r.ResolveMultiple(context.Background(), "example.com", dns.TypeA, []string{"missing"})
+	_, _, err := r.ResolveMultiple(context.Background(), "example.com", dns.TypeA, []string{"missing"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("ResolveMultiple() error = %v, want upstream-specific failure details", err)
 	}
@@ -38,7 +39,7 @@ func TestResolveMultipleReportsUpstreamFailures(t *testing.T) {
 
 func TestResolveConcurrentReportsUpstreamFailures(t *testing.T) {
 	r := NewResolver(0)
-	_, _, err := r.ResolveConcurrent(context.Background(), "example.com", dns.TypeA, []string{"missing"})
+	_, _, err := r.ResolveConcurrent(context.Background(), "example.com", dns.TypeA, []string{"missing"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("ResolveConcurrent() error = %v, want upstream-specific failure details", err)
 	}
@@ -61,6 +62,12 @@ func TestResolveDoHUsesRFC8484POST(t *testing.T) {
 			t.Errorf("unpack DoH request: %v", err)
 			http.Error(w, "bad DNS message", http.StatusBadRequest)
 			return
+		}
+		opt := request.IsEdns0()
+		if opt == nil || len(opt.Option) != 1 {
+			t.Errorf("DoH request missing ECS: %v", opt)
+		} else if ecs, ok := opt.Option[0].(*dns.EDNS0_SUBNET); !ok || ecs.Family != 1 || ecs.SourceNetmask != 24 || ecs.Address.String() != "203.0.113.0" {
+			t.Errorf("unexpected DoH ECS: %v", opt.Option)
 		}
 		response := new(dns.Msg)
 		response.SetReply(request)
@@ -93,7 +100,8 @@ func TestResolveDoHUsesRFC8484POST(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	response, err := r.Resolve(context.Background(), "example.com", dns.TypeA, upstream.Name)
+	prefix := netip.MustParsePrefix("203.0.113.9/24")
+	response, err := r.Resolve(context.Background(), "example.com", dns.TypeA, upstream.Name, &prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +118,66 @@ func readRequestBody(t *testing.T, request *http.Request) []byte {
 		t.Fatalf("read DoH request body: %v", err)
 	}
 	return body
+}
+
+func TestECSQueriesAndCNAMEFollowup(t *testing.T) {
+	for _, tc := range []struct {
+		name, subnet, want string
+		family             uint16
+		mask               uint8
+	}{
+		{"none", "", "", 0, 0},
+		{"ipv4", "203.0.113.42/24", "203.0.113.0", 1, 24},
+		{"ipv6", "2001:db8:abcd::1/48", "2001:db8:abcd::", 2, 48},
+		{"zero-prefix", "192.0.2.1/0", "0.0.0.0", 1, 0},
+	} {
+		for _, strategy := range []config.QueryStrategy{config.StrategyStrict, config.StrategyConcurrent, config.StrategyOptimal} {
+			for _, network := range []string{"udp", "tcp"} {
+				t.Run(tc.name+"/"+string(strategy)+"/"+network, func(t *testing.T) {
+					seen := make(chan *dns.Msg, 4)
+					address := startDNSUpstream(t, network, "127.0.0.1:0", func(w dns.ResponseWriter, query *dns.Msg) {
+						seen <- query.Copy()
+						resp := new(dns.Msg)
+						resp.SetReply(query)
+						if query.Question[0].Name == "www.example." {
+							resp.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: "www.example.", Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "target.example."}}
+						} else {
+							resp.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "target.example.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.IPv4(192, 0, 2, 1)}}
+						}
+						_ = w.WriteMsg(resp)
+					})
+					r := NewResolver(0)
+					_ = r.RegisterUpstream(&config.UpstreamDNS{Name: "test", Protocol: network, Address: address, Timeout: 1})
+					var prefix *netip.Prefix
+					if tc.subnet != "" {
+						parsed := netip.MustParsePrefix(tc.subnet)
+						prefix = &parsed
+					}
+					_, _, err := r.ResolveStrategy(context.Background(), "www.example.", dns.TypeA, []string{"test"}, strategy, "", prefix)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for i := 0; i < 2; i++ {
+						query := <-seen
+						opt := query.IsEdns0()
+						if prefix == nil {
+							if opt != nil {
+								t.Fatalf("unexpected EDNS: %v", opt)
+							}
+							continue
+						}
+						if opt == nil || len(opt.Option) != 1 {
+							t.Fatalf("missing ECS: %v", opt)
+						}
+						ecs, ok := opt.Option[0].(*dns.EDNS0_SUBNET)
+						if !ok || ecs.Family != tc.family || ecs.SourceNetmask != tc.mask || ecs.SourceScope != 0 || ecs.Address.String() != tc.want {
+							t.Fatalf("unexpected ECS: %#v", opt.Option[0])
+						}
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestGetMinTTLUsesSOAForNegativeResponse(t *testing.T) {
@@ -366,7 +434,7 @@ func TestUpstreamSelectionSkipsNonFinalResponses(t *testing.T) {
 				if concurrent {
 					resolve = r.ResolveConcurrent
 				}
-				resp, name, err := resolve(context.Background(), "www.example.", dns.TypeA, []string{"bad", "good"})
+				resp, name, err := resolve(context.Background(), "www.example.", dns.TypeA, []string{"bad", "good"}, nil)
 				if err != nil || name != "good" || resp == nil || len(resp.Answer) != 1 {
 					t.Fatalf("selected %q, response=%v, error=%v", name, resp, err)
 				}
@@ -399,7 +467,7 @@ func TestUDPTruncationRetriesTCP(t *testing.T) {
 			if err := r.RegisterUpstream(&config.UpstreamDNS{Name: "test", Protocol: "udp", Address: address, Timeout: 1}); err != nil {
 				t.Fatal(err)
 			}
-			resp, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "test")
+			resp, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "test", nil)
 			if truncatedTCP {
 				if err == nil {
 					t.Fatal("accepted truncated TCP reply")
@@ -470,7 +538,7 @@ func TestResolveCancellationInterruptsDNSRead(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { _, err := r.Resolve(ctx, "www.example.", dns.TypeA, "silent"); done <- err }()
+			go func() { _, err := r.Resolve(ctx, "www.example.", dns.TypeA, "silent", nil); done <- err }()
 			select {
 			case <-started:
 			case <-time.After(time.Second):
@@ -522,7 +590,7 @@ func TestConcurrentWinnerCancelsLosingDoHRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	resp, name, err := r.ResolveConcurrent(context.Background(), "www.example.", dns.TypeA, []string{"slow", "fast"})
+	resp, name, err := r.ResolveConcurrent(context.Background(), "www.example.", dns.TypeA, []string{"slow", "fast"}, nil)
 	if err != nil || name != "fast" || resp == nil {
 		t.Fatalf("concurrent resolution failed: name=%s, err=%v", name, err)
 	}
@@ -580,7 +648,7 @@ func TestConcurrentWinnerClosesLosingTCPConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, name, err := r.ResolveConcurrent(context.Background(), "www.example.", dns.TypeA, []string{"slow", "fast"})
+	_, name, err := r.ResolveConcurrent(context.Background(), "www.example.", dns.TypeA, []string{"slow", "fast"}, nil)
 	if err != nil || name != "fast" {
 		t.Fatalf("concurrent query: winner=%s error=%v", name, err)
 	}
@@ -631,7 +699,7 @@ func TestResolveCancellationInterruptsTLSHandshake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := r.Resolve(ctx, "www.example.", dns.TypeA, "tls"); done <- err }()
+	go func() { _, err := r.Resolve(ctx, "www.example.", dns.TypeA, "tls", nil); done <- err }()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -675,7 +743,7 @@ func TestUDPAndTCPRetryShareTimeoutBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	_, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "test")
+	_, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "test", nil)
 	elapsed := time.Since(start)
 	if err == nil || elapsed > 1500*time.Millisecond {
 		t.Fatalf("retry exceeded shared timeout: elapsed=%s, error=%v", elapsed, err)
@@ -733,7 +801,7 @@ func TestCNAMECompletion(t *testing.T) {
 			if err := r.RegisterUpstream(&config.UpstreamDNS{Name: "same-upstream", Protocol: "udp", Address: address, Timeout: 2}); err != nil {
 				t.Fatal(err)
 			}
-			response, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "same-upstream")
+			response, err := r.Resolve(context.Background(), "www.example.", dns.TypeA, "same-upstream", nil)
 			valid := terminal != "loop" && terminal != "limit"
 			if (err == nil) != valid {
 				t.Fatalf("completion error=%v, want valid=%t", err, valid)
@@ -804,7 +872,7 @@ func TestCNAMECompletionSharesDeadlineAndCancellation(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			start := time.Now()
-			go func() { _, err := r.Resolve(ctx, "www.example.", dns.TypeA, "test"); done <- err }()
+			go func() { _, err := r.Resolve(ctx, "www.example.", dns.TypeA, "test", nil); done <- err }()
 			select {
 			case <-started:
 			case <-time.After(time.Second):

@@ -518,6 +518,60 @@ config rule 'fallback'
 	}
 }
 
+func TestRuleECSConfiguration(t *testing.T) {
+	for _, tt := range []struct {
+		input, want string
+		valid       bool
+	}{
+		{"", "", true},
+		{"203.0.113.42/24", "203.0.113.0/24", true},
+		{"2001:db8::1234/64", "2001:db8::/64", true},
+		{"0.0.0.0/0", "0.0.0.0/0", true},
+		{"192.0.2.1", "", false},
+		{"192.0.2.1/33", "", false},
+		{"192.0.2.1/01", "", false},
+		{"2001:db8::/129", "", false},
+		{"2001:db8::/064", "", false},
+		{"::192.000.2.1/96", "", false},
+		{"::ffff:192.0.2.1/128", "", false},
+	} {
+		t.Run(tt.input, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "updns")
+			content := "config updns 'general'\noption use_local_resolv '0'\nconfig rule 'test'\noption ecs '" + tt.input + "'\n"
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadFromUCI(path)
+			if !tt.valid {
+				if err == nil || !strings.Contains(err.Error(), "ECS") {
+					t.Fatalf("invalid ECS error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if cfg.Rules[0].ECS != nil {
+				got = cfg.Rules[0].ECS.String()
+			}
+			if got != tt.want {
+				t.Fatalf("ECS = %q, want %q", got, tt.want)
+			}
+			if err := SaveToUCI(cfg, path); err != nil {
+				t.Fatal(err)
+			}
+			again, err := LoadFromUCI(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (again.Rules[0].ECS == nil) != (cfg.Rules[0].ECS == nil) || (again.Rules[0].ECS != nil && *again.Rules[0].ECS != *cfg.Rules[0].ECS) {
+				t.Fatalf("ECS changed during round trip")
+			}
+		})
+	}
+}
+
 func TestLoadRulesIgnoresLegacyIgnoreDomainMatch(t *testing.T) {
 	configFile := filepath.Join(t.TempDir(), "updns")
 	content := `config updns 'general'

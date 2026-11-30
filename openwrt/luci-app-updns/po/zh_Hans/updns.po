@@ -172,9 +172,6 @@ msgstr "自动生成；不可编辑、删除或调整顺序。"
 msgid "Local resolver nameservers are added here automatically when enabled and available."
 msgstr "启用本地解析文件且文件可用时，其中的 nameserver 会自动添加到上游 DNS 列表。"
 
-msgid "Automatic"
-msgstr "本地解析文件 自动加载"
-
 msgid "Name"
 msgstr "名称"
 
@@ -202,12 +199,6 @@ msgstr "等待上游响应的超时时间（秒）。"
 msgid "Domain Lists"
 msgstr "域名列表"
 
-msgid "Domain List Name"
-msgstr "域名列表名称"
-
-msgid "Domain List File"
-msgstr "域名列表文件"
-
 msgid "A unique identifier shown in rule selectors."
 msgstr "规则选择器中显示的唯一名称。"
 
@@ -223,9 +214,6 @@ msgstr "无法选择目录：%s"
 
 msgid "Domain list names must be unique."
 msgstr "域名列表名称必须唯一。"
-
-msgid "Upload a plain-text file with one domain per line. Rules can select the saved list."
-msgstr "上传纯文本域名列表文件，每行一个域名。规则可选择已保存的列表。"
 
 msgid "Cache"
 msgstr "缓存"
@@ -305,8 +293,8 @@ msgstr "在 日志 和 Cli 输出结果中显示的简短名称。"
 msgid "If the Domain Matches"
 msgstr "如果域名匹配"
 
-msgid "Select one or more domain lists. A match in any selected list triggers this rule. Select \"Do Not Match (Fallback Rule)\" to skip domain matching; the rule then becomes the only fallback rule and applies last, when no other rule matches. It cannot be combined with domain lists."
-msgstr "选择一个或多个域名列表，匹配任一列表时触发此规则；选择“不执行匹配（兜底规则）”则不匹配域名，作为最后且唯一的兜底规则，仅在所有其他规则均未命中时执行；该选项与域名列表不能同时选择。"
+msgid "Select one or more domain lists. A match in any selected list triggers this rule. Select \"Do Not Match (Fallback Rule)\" to skip domain matching; the rule then becomes the only fallback rule and applies last, when no other rule matches, It cannot be combined with domain lists."
+msgstr "选择一个或多个域名列表，匹配任一列表时触发此规则；选择“不执行匹配（兜底规则）”则不匹配域名，作为最后且唯一的兜底规则，仅在所有其他规则均未命中时执行，该选项与域名列表不能同时选择。"
 
 msgid "Do Not Match (Fallback Rule)"
 msgstr "不执行匹配（兜底规则）"
@@ -340,6 +328,18 @@ msgstr "则查询上游 DNS"
 
 msgid "Select the upstream servers used for matching domains (required). No upstream is needed when Block is set."
 msgstr "选择需要使用的上游 DNS（必选）；设置了“拦截”时，不需要选择上游 DNS。"
+
+msgid "Attach ECS"
+msgstr "附加 ECS"
+
+msgid "Optional. Enter an IPv4 or IPv6 subnet in CIDR notation (for example, 203.0.113.0/24 or 2001:db8::/32). Leave empty to omit ECS. The subnet is sent to the selected upstream DNS servers."
+msgstr "可选。输入 IPv4 或 IPv6 网段（CIDR，例如 203.0.113.0/24 或 2001:db8::/32）；留空则不附加 ECS。该网段会发送给所选上游 DNS。"
+
+msgid "Enter a valid IPv4 or IPv6 CIDR, not an IPv4-mapped IPv6 address."
+msgstr "请输入有效的 IPv4 或 IPv6 CIDR，不支持 IPv4 映射的 IPv6 地址。"
+
+msgid "Enter a valid IPv4 or IPv6 CIDR."
+msgstr "请输入有效的 IPv4 或 IPv6 CIDR。"
 
 msgid "And Return"
 msgstr "并返回结果"
@@ -382,9 +382,6 @@ msgstr "将上游 DNS IP 加入 NFT 集合"
 
 msgid "Also add the selected upstream servers' IPv4 and IPv6 addresses to the corresponding sets. Hostnames are resolved at startup and refreshed every five minutes."
 msgstr "同时将所选上游 DNS 服务器的 IPv4 和 IPv6 地址加入对应集合。服务启动时解析主机名，并每五分钟刷新。"
-
-msgid "The system nftables set list could not be parsed."
-msgstr "无法解析系统 nftables 集合列表。"
 
 msgid "Could not list system nftables sets: %s"
 msgstr "无法列出系统 nftables 集合：%s"

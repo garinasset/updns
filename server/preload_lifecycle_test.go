@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +62,47 @@ func writeFlightAnswer(t *testing.T, w dns.ResponseWriter, query *dns.Msg) {
 	}}
 	if err := w.WriteMsg(response); err != nil {
 		t.Errorf("write upstream: %v", err)
+	}
+}
+
+func TestRuleECSCacheAndPreload(t *testing.T) {
+	requests := make(chan string, 4)
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		requests <- clientSubnet(query)
+		writeFlightAnswer(t, w, query)
+	})
+	prefix := netip.MustParsePrefix("203.0.113.42/24")
+	srv.cfg.Rules = []config.Rule{{ID: "fallback", IgnoreDomainMatch: true, Upstreams: []string{"test"}, ECS: &prefix}}
+	first, err := srv.Query("ecs.example.", dns.TypeA)
+	if err != nil || first.CacheHit {
+		t.Fatalf("first query: result=%v error=%v", first, err)
+	}
+	if got := <-requests; got != "203.0.113.0/24" {
+		t.Fatalf("upstream ECS = %q", got)
+	}
+	second, err := srv.Query("ecs.example.", dns.TypeA)
+	if err != nil || !second.CacheHit {
+		t.Fatalf("cached query: result=%v error=%v", second, err)
+	}
+	select {
+	case got := <-requests:
+		t.Fatalf("cache hit queried upstream with ECS %q", got)
+	default:
+	}
+	now := time.Now()
+	srv.cache.Set("preload.example.:1", &cache.CacheEntry{
+		Query: "preload.example.", QueryType: dns.TypeA, TTL: 100,
+		CreatedAt: now.Add(-99 * time.Second), ExpireTime: now.Add(time.Second),
+		Upstream: "test", Route: "r:fallback",
+	})
+	srv.preloadCacheEntries()
+	select {
+	case got := <-requests:
+		if got != "203.0.113.0/24" {
+			t.Fatalf("preload ECS = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("preload did not query upstream")
 	}
 }
 

@@ -50,7 +50,7 @@ func TestOptimalHedgeMeasuresWinnerFromOwnStart(t *testing.T) {
 	r.selections[selectionKey(names)] = state
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, winner, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "")
+	_, winner, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
 	if err != nil || winner != "added" {
 		t.Fatalf("hedge winner %s: %v", winner, err)
 	}
@@ -88,7 +88,7 @@ func TestOptimalOriginalCanWinAfterHedge(t *testing.T) {
 	r.selections[selectionKey(names)] = state
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, winner, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "")
+	_, winner, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
 	if err != nil || winner != "original" || state.latency < 40*time.Millisecond {
 		t.Fatalf("original did not win/update baseline after hedge: %s %s %v", winner, state.latency, err)
 	}
@@ -110,7 +110,7 @@ func TestOptimalHedgeCancellation(t *testing.T) {
 	r.selections[selectionKey(names)] = &selection{preferred: "a", latency: 10 * time.Millisecond}
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
-	_, _, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "")
+	_, _, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cancellation lost: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestOptimalFailedRaceClearsSelection(t *testing.T) {
 	state := &selection{preferred: "invalid", latency: 400 * time.Millisecond}
 	r.selections[selectionKey(names)] = state
 	start := time.Now()
-	_, _, err := r.ResolveStrategy(context.Background(), "example.org.", dns.TypeA, names, config.StrategyOptimal, "")
+	_, _, err := r.ResolveStrategy(context.Background(), "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
 	if err == nil || state.preferred != "" {
 		t.Fatalf("failed race retained preference: %q %v", state.preferred, err)
 	}

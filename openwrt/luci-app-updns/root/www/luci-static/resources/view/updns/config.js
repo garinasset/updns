@@ -6,6 +6,7 @@
 'require ui';
 'require fs';
 'require poll';
+'require validation';
 
 var callServiceList = rpc.declare({
 	object: 'service',
@@ -335,7 +336,7 @@ function updateRuleActionFrames(modal) {
 	var block = modal.querySelector('.cbi-value[data-name="block"] select');
 	var blocked = !!block && block.value !== 'none';
 
-	[ 'upstreams', 'ipv4_nftsets', 'ipv6_nftsets', 'add_upstream_ips', 'action' ].forEach(function(name) {
+	[ 'upstreams', 'ecs', 'ipv4_nftsets', 'ipv6_nftsets', 'add_upstream_ips', 'action' ].forEach(function(name) {
 		var frame = modal.querySelector('.cbi-value[data-name="' + name + '"]');
 		if (frame)
 			frame.style.display = blocked ? 'none' : '';
@@ -546,7 +547,10 @@ function ruleOperationBadges(section_id, upstreamNames, nftSets) {
 	if (isLocalAnswerAction(uci.get('updns', section_id, 'action')))
 		return ruleBadges([ [ ruleBadge('local', _('Local Answer')) ] ]);
 
-	var dnsBadges = [], nftBadges = [], ipBadges = [];
+	var dnsBadges = [], nftBadges = [], ipBadges = [], ecsBadges = [];
+	var ecs = uci.get('updns', section_id, 'ecs');
+	if (ecs)
+		ecsBadges.push(ruleBadge('ecs', 'ECS: ' + ecs));
 	getDomainListValues(uci.get('updns', section_id, 'upstreams')).forEach(function(name) {
 		dnsBadges.push(ruleBadge('upstream', 'DNS: ' + name, upstreamNames.indexOf(name) < 0));
 	});
@@ -559,7 +563,7 @@ function ruleOperationBadges(section_id, upstreamNames, nftSets) {
 	if (uci.get('updns', section_id, 'add_upstream_ips') === '1')
 		ipBadges.push(ruleBadge('upstreamip', _('Upstream DNS IPs → NFT')));
 
-	return ruleBadges([ dnsBadges, nftBadges, ipBadges ]);
+	return ruleBadges([ ecsBadges, dnsBadges, nftBadges, ipBadges ]);
 }
 
 function ruleReturnBadge(section_id) {
@@ -607,7 +611,7 @@ function installRuleStyles() {
 
 	var colors = {
 		list: [ '#F1F3F5', '#495057' ], fallback: [ 'rgba(230,126,34,.15)', 'inherit', 'rgba(230,126,34,.55)' ],
-		upstream: [ '#E0E7FF', '#3730A3' ], nft: [ '#FFF1DB', '#996000' ],
+		upstream: [ '#E0E7FF', '#3730A3' ], nft: [ '#FFF1DB', '#996000' ], ecs: [ '#CCFBF1', '#115E59' ],
 		upstreamip: [ '#FEF9C3', '#854D0E' ], local: [ '#E0F2FE', '#0369A1' ], 'return': [ '#E6F4EA', '#267342' ]
 	};
 	var css = [
@@ -1310,7 +1314,7 @@ return view.extend({
 		o.rmempty = false;
 		o.modalonly = true;
 		o = addDynamicMultiValueOption(s, 'domain_lists', _('If the Domain Matches'),
-			_('Select one or more domain lists. A match in any selected list triggers this rule. Select "Do Not Match (Fallback Rule)" to skip domain matching; the rule then becomes the only fallback rule and applies last, when no other rule matches. It cannot be combined with domain lists.'),
+			_('Select one or more domain lists. A match in any selected list triggers this rule. Select "Do Not Match (Fallback Rule)" to skip domain matching; the rule then becomes the only fallback rule and applies last, when no other rule matches, It cannot be combined with domain lists.'),
 			listDomainLists, dynamicOptionRefreshers);
 		o.rmempty = false;
 		o.modalonly = true;
@@ -1404,6 +1408,51 @@ return view.extend({
 		o.modalonly = true;
 		requireValue(o, _('Select at least one upstream DNS.'), isNXDomainSelected);
 		hideAndClearOptionForNXDomain(o, 'upstreams');
+		o = s.option(form.Value, 'ecs', _('Attach ECS'),
+			_('Optional. Enter an IPv4 or IPv6 subnet in CIDR notation (for example, 203.0.113.0/24 or 2001:db8::/32). Leave empty to omit ECS. The subnet is sent to the selected upstream DNS servers.'));
+		o.modalonly = true;
+		o.rmempty = true;
+		// Validate the trimmed value; the raw cidr datatype would reject stray spaces.
+		var cidrStub = {
+			factory: validation,
+			apply: function(type, value, args) {
+				if (value != null)
+					this.value = value;
+				return validation.types[type].apply(this, args);
+			},
+			assert: function(condition) { return !!condition; }
+		};
+		o.validate = function(section_id, value) {
+			value = value == null ? '' : String(value).trim();
+			if (!value || isNXDomainSelected())
+				return true;
+			if (!cidrStub.apply('cidr', value))
+				return _('Enter a valid IPv4 or IPv6 CIDR.');
+			var parts = value.split('/');
+			var address = parts[0];
+			var words = address.indexOf(':') >= 0 ? validation.parseIPv6(address) : null;
+			if (words && words.slice(0, 5).every(function(word) { return word === 0; }) && words[5] === 65535)
+				return _('Enter a valid IPv4 or IPv6 CIDR, not an IPv4-mapped IPv6 address.');
+			var ipv4 = address.slice(address.lastIndexOf(':') + 1);
+			if ((parts[1] && parts[1].length > 1 && parts[1][0] === '0') ||
+				(ipv4.indexOf('.') >= 0 && ipv4.split('.').some(function(part) { return part.length > 1 && part[0] === '0'; })))
+				return _('Enter a valid IPv4 or IPv6 CIDR.');
+			return true;
+		};
+		var ecsIsValid = o.isValid;
+		o.isValid = function(section_id) {
+			return isNXDomainSelected() || ecsIsValid.call(this, section_id);
+		};
+		// Tolerate surrounding whitespace by saving the trimmed value.
+		o.write = function(section_id, formvalue) {
+			var trimmed = formvalue == null ? '' : String(formvalue).trim();
+			if (trimmed === '')
+				uci.unset('updns', section_id, 'ecs');
+			else
+				uci.set('updns', section_id, 'ecs', trimmed);
+			return Promise.resolve();
+		};
+		hideAndClearOptionForNXDomain(o, 'ecs');
 		ipv4NFTOption = addMultiValueOption(s, 'ipv4_nftsets', _('Add IPv4 Results to NFT Sets'),
 			_('Select system nftables sets that receive resolved IPv4 addresses.'),
 			nftResult.ipv4Values);
@@ -1453,7 +1502,7 @@ return view.extend({
 			var modal = getActiveRuleModal();
 			var block = modal && modal.querySelector('.cbi-value[data-name="block"] select');
 			if (block && block.value !== 'none') {
-				[ 'upstreams', 'ipv4_nftsets', 'ipv6_nftsets', 'add_upstream_ips' ]
+				[ 'upstreams', 'ecs', 'ipv4_nftsets', 'ipv6_nftsets', 'add_upstream_ips' ]
 					.forEach(function(key) {
 						uci.unset('updns', section_id, key);
 					});
@@ -1475,7 +1524,7 @@ return view.extend({
 
 			return Promise.resolve(handleRuleModalSave.apply(this, arguments)).then(function(result) {
 				if (clearIPOptions && sectionID) {
-					[ 'upstreams', 'ipv4_nftsets', 'ipv6_nftsets', 'add_upstream_ips' ]
+					[ 'upstreams', 'ecs', 'ipv4_nftsets', 'ipv6_nftsets', 'add_upstream_ips' ]
 						.forEach(function(key) {
 							uci.unset('updns', sectionID, key);
 						});

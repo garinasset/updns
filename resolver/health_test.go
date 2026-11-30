@@ -70,11 +70,11 @@ func TestPausedUpstreamSkipsQueryAndReportsNotReady(t *testing.T) {
 	r.RegisterUpstream(&config.UpstreamDNS{Name: "up", Address: "192.0.2.1", Protocol: "udp"})
 	r.record(context.Background(), "up", unreachableErr())
 
-	_, _, err := r.ResolveMultiple(context.Background(), "example.com", dns.TypeA, []string{"up", "local-resolv-1"})
+	_, _, err := r.ResolveMultiple(context.Background(), "example.com", dns.TypeA, []string{"up", "local-resolv-1"}, nil)
 	if !errors.Is(err, ErrNetworkNotReady) {
 		t.Fatalf("error = %v, want ErrNetworkNotReady", err)
 	}
-	_, _, err = r.ResolveConcurrent(context.Background(), "example.com", dns.TypeA, []string{"up", "local-resolv-1"})
+	_, _, err = r.ResolveConcurrent(context.Background(), "example.com", dns.TypeA, []string{"up", "local-resolv-1"}, nil)
 	if !errors.Is(err, ErrNetworkNotReady) {
 		t.Fatalf("concurrent error = %v, want ErrNetworkNotReady", err)
 	}
@@ -82,7 +82,7 @@ func TestPausedUpstreamSkipsQueryAndReportsNotReady(t *testing.T) {
 
 func TestUnknownNonLocalUpstreamIsNotNetworkNotReady(t *testing.T) {
 	r := NewResolver(0)
-	_, _, err := r.ResolveMultiple(context.Background(), "example.com", dns.TypeA, []string{"typo"})
+	_, _, err := r.ResolveMultiple(context.Background(), "example.com", dns.TypeA, []string{"typo"}, nil)
 	if err == nil || errors.Is(err, ErrNetworkNotReady) {
 		t.Fatalf("error = %v, want a real failure", err)
 	}
