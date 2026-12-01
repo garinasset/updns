@@ -183,8 +183,7 @@ func (s *Server) downloadDomainList(ctx context.Context, list config.DomainList)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s.matcher.ReplaceDomainList(list.Name, prepared)
-		return nil
+		return s.replaceDomainList(list.Name, prepared)
 	}
 	if err := tmp.Chmod(0644); err != nil {
 		return fmt.Errorf("set domain list permissions: %w", err)
@@ -201,8 +200,14 @@ func (s *Server) downloadDomainList(ctx context.Context, list config.DomainList)
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("replace domain list: %w", err)
 	}
-	s.matcher.ReplaceDomainList(list.Name, prepared)
-	return nil
+	return s.replaceDomainList(list.Name, prepared)
+}
+
+func (s *Server) replaceDomainList(name string, prepared *rules.PreparedDomainList) error {
+	s.queryMu.Lock()
+	defer s.queryMu.Unlock()
+	s.matcher.ReplaceDomainList(name, prepared)
+	return s.bindings.revalidate(s)
 }
 
 func sameDomainList(path string, downloaded *os.File) (bool, error) {

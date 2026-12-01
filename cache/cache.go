@@ -216,17 +216,10 @@ func (c *Cache) TakePreloads(limit int) ([]*CacheEntry, uint64) {
 func (c *Cache) Commit(key string, previous *CacheEntry, epoch uint64, replacement *CacheEntry) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if epoch != c.epoch {
+	if !c.isCurrentLocked(key, previous, epoch) {
 		return false
 	}
 	current := c.entries[key]
-	if previous == nil {
-		if current != nil {
-			return false
-		}
-	} else if current == nil || current.entry.version != previous.version {
-		return false
-	}
 	if replacement == nil || replacement.TTL == 0 {
 		if current != nil && time.Now().Before(current.entry.ExpireTime) {
 			c.unscheduleLocked(current)
@@ -237,6 +230,28 @@ func (c *Cache) Commit(key string, previous *CacheEntry, epoch uint64, replaceme
 		}
 	} else {
 		c.setLocked(key, replacement)
+	}
+	return true
+}
+
+// IsCurrent checks whether a snapshot still permits a commit.
+func (c *Cache) IsCurrent(key string, previous *CacheEntry, epoch uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.isCurrentLocked(key, previous, epoch)
+}
+
+func (c *Cache) isCurrentLocked(key string, previous *CacheEntry, epoch uint64) bool {
+	if epoch != c.epoch {
+		return false
+	}
+	current := c.entries[key]
+	if previous == nil {
+		if current != nil {
+			return false
+		}
+	} else if current == nil || current.entry.version != previous.version {
+		return false
 	}
 	return true
 }

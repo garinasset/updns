@@ -43,11 +43,20 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 		if current.signature != route {
 			preferred = ""
 		}
-		result, err := s.resolveQueryForRoute(ctx, domain, queryType, client, preferred, current)
+		valid := func() bool {
+			_, cacheable := s.cacheTypes[queryType]
+			return s.flights[key] == flight &&
+				(s.cache == nil || !cacheable || s.cache.IsCurrent(key, previous, epoch))
+		}
+		result, err := s.resolveQueryForRouteGuarded(ctx, domain, queryType, client, preferred, current, valid)
 		s.queryMu.Lock()
 		defer s.queryMu.Unlock()
-		if ctx.Err() != nil {
+		if s.flights[key] != flight && s.ctx.Err() == nil {
+			result, err = nil, errRouteChanged
+		} else if ctx.Err() != nil {
 			result, err = nil, ctx.Err()
+		} else if result != nil && (s.routeFor(domain).signature != result.route || !valid()) {
+			result, err = nil, errRouteChanged
 		}
 		if result == nil && err == nil {
 			err = errors.New("DNS resolution returned no result")

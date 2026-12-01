@@ -13,7 +13,7 @@ import (
 )
 
 func TestQueryRechecksBindingsDuringResolution(t *testing.T) {
-	for _, change := range []string{"new-https-binding", "expired-binding", "last-binding-pruned"} {
+	for _, change := range []string{"new-https-binding", "removed-binding"} {
 		t.Run(change, func(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -29,8 +29,6 @@ func TestQueryRechecksBindingsDuringResolution(t *testing.T) {
 				}
 				writeFlightAnswer(t, w, query)
 			})
-			// Exercise the real HTTPS binding path without launching target prefetch.
-			srv.targetPrefetch = make(chan struct{})
 			srv.local = nil
 			origin := startScriptedUpstream(t, func(q dns.Question) []dns.RR {
 				if q.Qtype == dns.TypeHTTPS {
@@ -61,7 +59,11 @@ func TestQueryRechecksBindingsDuringResolution(t *testing.T) {
 			manager := &recordingNFTSetManager{added: make(map[string][]string), contents: make(map[string][]string)}
 			srv.nftMgr = manager
 			if change != "new-https-binding" {
-				srv.bindings.bind("target.test.", "video", time.Minute, 1, time.Now())
+				err := srv.bindings.replace(srv, bindingSource{"origin.test.", dns.TypeHTTPS}, "video",
+					[]bindingTarget{{name: "target.test.", hops: 1}})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			type outcome struct {
 				result *QueryResult
@@ -79,18 +81,13 @@ func TestQueryRechecksBindingsDuringResolution(t *testing.T) {
 			}
 			if change == "new-https-binding" {
 				result, err := srv.Query("origin.test.", dns.TypeHTTPS)
-				if err != nil || len(result.Records) != 1 || !srv.bindings.bound("target.test.", time.Now()) {
+				_, bound := srv.bindings.lookup("target.test.")
+				if err != nil || len(result.Records) != 1 || !bound {
 					t.Fatalf("HTTPS binding failed: %#v %v", result, err)
 				}
 			} else {
-				srv.bindings.mu.Lock()
-				srv.bindings.entries["target.test."].rules[0].expire = time.Now().Add(-time.Second)
-				srv.bindings.mu.Unlock()
-				if change == "last-binding-pruned" {
-					srv.bindings.lookup("target.test.", time.Now())
-					if srv.bindings.size.Load() != 0 {
-						t.Fatal("last binding was not pruned")
-					}
+				if err := srv.bindings.replace(srv, bindingSource{"origin.test.", dns.TypeHTTPS}, "video", nil); err != nil {
+					t.Fatal(err)
 				}
 			}
 			unblock()
@@ -125,7 +122,10 @@ func TestAsyncQueryRefreshesBindingsBeforeResolution(t *testing.T) {
 			own := f.srv.findMatchingRule(name)
 			initial := f.srv.routeForRule(name, own)
 			// A binding appears after scheduling chose a route but before resolution.
-			f.srv.bindings.bind(name, "Y", time.Minute, 1, time.Now())
+			if err := f.srv.bindings.replace(f.srv, bindingSource{"www.y.test.", dns.TypeHTTPS}, "Y",
+				[]bindingTarget{{name: name, hops: 1}}); err != nil {
+				t.Fatal(err)
+			}
 			f.srv.queryMu.Lock()
 			flight := f.srv.startQueryLocked(name+":1", name, dns.TypeA, "", own, initial.signature, nil, 0, preload)
 			f.srv.queryMu.Unlock()

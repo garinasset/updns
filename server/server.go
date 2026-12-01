@@ -48,7 +48,6 @@ type Server struct {
 	started           bool
 	warnLimit         *warnLimiter
 	bindings          *serviceBindings
-	targetPrefetch    chan struct{}
 	local             *localDNS
 	listUpdateMu      sync.Mutex
 	listStatusMu      sync.RWMutex
@@ -118,11 +117,9 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		nftRefreshNow: make(chan struct{}, 1),
 		logQuery:      cfg.LogQuery,
 		warnLimit:     newWarnLimiter(warnInterval),
-		bindings:      newServiceBindings(cfg.CacheSize),
-		// Bounds concurrent background lookups of newly bound service targets.
-		targetPrefetch: make(chan struct{}, serviceTargetPrefetch),
-		local:          newLocalDNS("/etc/config/dhcp"),
-		listStatuses:   make(map[string]DomainListStatus),
+		bindings:      newServiceBindings(),
+		local:         newLocalDNS("/etc/config/dhcp"),
+		listStatuses:  make(map[string]DomainListStatus),
 	}
 
 	// Initialize components
@@ -157,7 +154,12 @@ func (s *Server) RegisterUpstream(upstream *config.UpstreamDNS) error {
 
 // LoadDomainList loads a domain list
 func (s *Server) LoadDomainList(name, filename string) error {
-	return s.matcher.LoadDomainListAs(name, filename)
+	s.queryMu.Lock()
+	defer s.queryMu.Unlock()
+	if err := s.matcher.LoadDomainListAs(name, filename); err != nil {
+		return err
+	}
+	return s.bindings.revalidate(s)
 }
 
 // Start starts the DNS server
@@ -461,41 +463,42 @@ func (s *Server) queryFromWithMembership(domain string, queryType uint16, client
 		return nil, err
 	}
 	domain = strings.ToLower(dns.Fqdn(domain))
-	own := s.findMatchingRule(domain)
-	route := s.routeForRule(domain, own)
-	if own != nil && isLocalAnswerAction(own.Action) {
-		s.discardLocalCache(domain, queryType)
-		return s.resolveQueryForRoute(s.ctx, domain, queryType, client, "", route)
-	}
-	if result, found := s.queryLocal(domain, queryType, route); found {
-		s.discardLocalCache(domain, queryType)
-		s.applyServiceBindings(result, own)
-		return result, nil
-	}
-	result, err := s.queryRouted(domain, queryType, client, own, membership)
-	// A binding created while this query was resolving changes its routing;
-	// resolve again so the returned addresses reach the current nftsets.
-	if err == nil && result != nil && (s.bindings.size.Load() > 0 || strings.HasPrefix(result.route, "b:")) {
-		current := s.routeForRule(domain, own)
-		if result.route != current.signature {
-			result, err = s.resolveQueryForRoute(s.ctx, domain, queryType, client, "", current)
+	for attempts := 0; attempts < 3; attempts++ {
+		own := s.findMatchingRule(domain)
+		route := s.routeForRule(domain, own)
+		if route.rule != nil && isLocalAnswerAction(route.rule.Action) {
+			s.discardLocalCache(domain, queryType)
+			return s.resolveQueryForRoute(s.ctx, domain, queryType, client, "", route)
 		}
+		if result, found := s.queryLocal(domain, queryType, route); found {
+			s.discardLocalCache(domain, queryType)
+			return result, nil
+		}
+		result, err := s.queryRouted(domain, queryType, client, own, membership)
+		if errors.Is(err, errRouteChanged) {
+			continue
+		}
+		if err == nil && result != nil {
+			current := s.routeFor(domain)
+			if result.route != current.signature {
+				continue
+			}
+		}
+		return result, err
 	}
-	if err == nil {
-		s.applyServiceBindings(result, own)
-	}
-	return result, err
+	return nil, errRouteChanged
 }
 
 func (s *Server) queryRouted(domain string, queryType uint16, client string, own *config.Rule, membership bool) (*QueryResult, error) {
 	cacheKey := fmt.Sprintf("%s:%d", domain, queryType)
-	route := s.routeForRule(domain, own)
 	_, cacheableType := s.cacheTypes[queryType]
 	s.queryMu.Lock()
 	if err := s.ctx.Err(); err != nil {
 		s.queryMu.Unlock()
 		return nil, err
 	}
+	own = s.findMatchingRule(domain)
+	route := s.routeForRule(domain, own)
 	if s.cache != nil && cacheableType {
 		// An entry resolved under different routing (a service binding was
 		// added or expired) is a miss, so its addresses reach the current sets.
@@ -524,8 +527,12 @@ func (s *Server) queryRouted(domain string, queryType uint16, client string, own
 	}
 	flight := s.flights[cacheKey]
 	if flight != nil && flight.route != route.signature {
-		s.queryMu.Unlock()
-		return s.resolveQueryForRoute(s.ctx, domain, queryType, client, "", route)
+		flight.cancel()
+		delete(s.flights, cacheKey)
+		if flight.preload {
+			s.preloading--
+		}
+		flight = nil
 	}
 	waited := flight != nil && flight.preload
 	if flight == nil {
@@ -806,6 +813,10 @@ func (s *Server) resolveQueryDetailContext(ctx context.Context, domain string, q
 }
 
 func (s *Server) resolveQueryForRoute(ctx context.Context, domain string, queryType uint16, client, preferred string, route queryRoute) (*QueryResult, error) {
+	return s.resolveQueryForRouteGuarded(ctx, domain, queryType, client, preferred, route, nil)
+}
+
+func (s *Server) resolveQueryForRouteGuarded(ctx context.Context, domain string, queryType uint16, client, preferred string, route queryRoute, valid func() bool) (*QueryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -872,6 +883,28 @@ func (s *Server) resolveQueryForRoute(ctx context.Context, domain string, queryT
 		return nil, err
 	}
 
+	if resp.Rcode == dns.RcodeSuccess || resp.Rcode == dns.RcodeNameError {
+		s.queryMu.Lock()
+		if err := ctx.Err(); err != nil {
+			s.queryMu.Unlock()
+			return nil, err
+		}
+		if valid != nil && !valid() {
+			s.queryMu.Unlock()
+			return nil, errRouteChanged
+		}
+		if s.routeFor(domain).signature != route.signature {
+			s.queryMu.Unlock()
+			return nil, errRouteChanged
+		}
+		bindingResult := &QueryResult{Domain: domain, Rcode: resp.Rcode, Records: resp.Answer}
+		err = s.updateBindings(bindingResult, queryType, route)
+		s.queryMu.Unlock()
+		if err != nil {
+			logging.Warnf("dynamic binding failed for %s %s: %v", domain, dns.Type(queryType), err)
+			return nil, err
+		}
+	}
 	s.processResponse(result, queryType, resp)
 	return result, nil
 }
@@ -935,6 +968,7 @@ func (s *Server) processResponse(result *QueryResult, queryType uint16, resp *dn
 }
 
 var errNoUpstream = errors.New("no upstream configured")
+var errRouteChanged = errors.New("DNS route changed during resolution")
 
 // failureReason maps a resolution error to a short, normalized reason.
 func failureReason(err error) string {

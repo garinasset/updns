@@ -249,8 +249,10 @@ func BenchmarkCacheHit8192(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		c.Get(keys[i%len(keys)])
+	i := 0
+	for b.Loop() {
+		c.Get(keys[i])
+		i = (i + 1) % len(keys)
 	}
 }
 
@@ -261,7 +263,7 @@ func BenchmarkIdlePreload8192(b *testing.B) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		c.TakePreloads(8)
 	}
 }

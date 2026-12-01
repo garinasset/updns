@@ -5,10 +5,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/garinasset/updns/config"
+	"github.com/garinasset/updns/rules"
 	"github.com/miekg/dns"
 )
 
@@ -21,6 +22,7 @@ func BenchmarkQueryRouting(b *testing.B) {
 				for i := 1; i < ruleCount; i++ {
 					cfg.Rules = append(cfg.Rules, config.Rule{ID: fmt.Sprint(i), DomainLists: []string{"miss"}})
 				}
+
 				action := "ipv4+ipv6"
 				if path == "nxdomain" || path == "zeroip" {
 					action = path
@@ -32,7 +34,7 @@ func BenchmarkQueryRouting(b *testing.B) {
 				}
 				defer srv.Stop()
 				dir := b.TempDir()
-				for name, content := range map[string]string{"match": "matched.test\n", "miss": "absent.test\n"} {
+				for name, content := range map[string]string{"match": "matched.test\n", "miss": "absent.test\n", "bound": "bound-origin.test\n"} {
 					path := filepath.Join(dir, name)
 					if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 						b.Fatal(err)
@@ -53,8 +55,11 @@ func BenchmarkQueryRouting(b *testing.B) {
 					srv.local = nil
 				}
 				if path == "bound-cache" || path == "bound-upstream" {
-					srv.cfg.Rules = append(srv.cfg.Rules, config.Rule{ID: "bound", DomainLists: []string{"miss"}, Action: "ipv4+ipv6", Upstreams: []string{"test"}})
-					srv.bindings.bind("matched.test.", "bound", time.Hour, 1, time.Now())
+					srv.cfg.Rules = append([]config.Rule{{ID: "bound", DomainLists: []string{"bound"}, Action: "ipv4+ipv6", Upstreams: []string{"test"}}}, srv.cfg.Rules...)
+					if err := srv.bindings.replace(srv, bindingSource{"bound-origin.test.", dns.TypeHTTPS}, "bound",
+						[]bindingTarget{{name: "matched.test.", hops: 1}}); err != nil {
+						b.Fatal(err)
+					}
 				}
 				if path == "cache" || path == "upstream" || path == "bound-cache" || path == "bound-upstream" {
 					pc, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -105,5 +110,43 @@ func BenchmarkQueryRouting(b *testing.B) {
 				b.StopTimer()
 			})
 		}
+	}
+}
+
+func BenchmarkDynamicBindingUpdate(b *testing.B) {
+	for _, count := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			cfg := config.DefaultConfig()
+			cfg.Rules = []config.Rule{{ID: "source", DomainLists: []string{"list"}}}
+			srv, err := NewServer(cfg)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer srv.Stop()
+			list, err := rules.PrepareDomainList(strings.NewReader(strings.Repeat("root.test\n", count+1)), false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			srv.matcher.ReplaceDomainList("list", list)
+			for i := 0; i < count; i++ {
+				srv.bindings.setObservation(bindingSource{fmt.Sprintf("s%d.root.test.", i), dns.TypeHTTPS},
+					bindingObservation{"source", []bindingTarget{{fmt.Sprintf("t%d.other.test.", i), 1}}})
+			}
+			active, entries, links, err := srv.bindings.rebuild(srv, srv.bindings.sources)
+			if err != nil {
+				b.Fatal(err)
+			}
+			srv.bindings.sources, srv.bindings.entries, srv.bindings.links = active, entries, links
+			srv.bindings.size.Store(int64(len(entries)))
+			source := bindingSource{"s0.root.test.", dns.TypeHTTPS}
+			i := 0
+			b.ReportAllocs()
+			for b.Loop() {
+				i ^= 1
+				if err := srv.bindings.replace(srv, source, "source", []bindingTarget{{fmt.Sprintf("new%d.other.test.", i), 1}}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

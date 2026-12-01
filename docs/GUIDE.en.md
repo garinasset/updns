@@ -121,7 +121,7 @@ The LuCI **Domain Lists** tab corresponds to UCI `domainlist` sections. Each ent
   - `example.com` matches `example.com` and `www.example.com`, but not `superexample.com`.
   - A leading `*` changes this: `*example.com` also matches `superexample.com`.
 - Each loaded list builds a compressed reverse Trie index for domain-suffix lookup, rather than scanning all entries. Rules are still evaluated in configuration order, without an additional match-result cache.
-- One query reuses its own domain's rule match. Blocking returns directly; local, cache, and upstream paths do not rescan rules. HTTPS/SVCB dynamic bindings are rechecked where needed, including at asynchronous resolution start and before returning. New queries and background prefetch each perform their own matching; routes are not cached across requests.
+- Blocking returns directly. Queries and background prefetch recheck rules and dynamic bindings where needed to avoid using a changed route.
 
 ### Cache
 
@@ -209,9 +209,10 @@ The LuCI **Rules** area configures domain matching, ad blocking, DNS routing, nf
 - **HTTPS/SVCB handling**
 
   - **Address hints:** Filter `ipv4hint`/`ipv6hint` according to the action (for example, `ipv4only` removes `ipv6hint`). Retained hint addresses are added to the rule's sets just like A/AAAA addresses.
-  - **Target binding:** Bind the target hostname (TargetName, or the query name itself for ServiceMode `.`) to the rule producing the response. Later client queries for that target use the bound rule's upstreams and action; addresses are added to all bound rules' sets and the target's own matched rule's sets for consistent nftables routing. When several rules bind a target, the first bound rule supplies upstreams and action.
-  - **Binding lifecycle:** Bindings expire with record TTL, with a minimum of 30 seconds. Capacity equals `cache_size`; when full, new HTTPS/SVCB records are dropped instead of evicting valid bindings. Target addresses are prefetched asynchronously, without synchronous additional queries.
-  - **Limits:** Drop an HTTPS/SVCB record if its target matches `nxdomain`/`zeroip`, or the chain including CNAME exceeds 16 hops. Queries without a matched rule, using the full default upstream group, do not establish bindings. Error-code responses return unchanged but establish no bindings and add no hints to nftables sets.
+  - **Dynamic binding:** Queries matching a domain list can bind CNAME and HTTPS/SVCB target names to the source rule; bound targets can themselves create bindings. Targets match exactly, not their subdomains. When sources or the target's own list match different rules, the earliest configured rule supplies the upstream, action, ECS, and NFT sets. A target's domain-list blocking rule takes precedence. Fallback and default-upstream queries neither create nor override bindings.
+  - **Updates and capacity:** Bindings do not expire with TTL. A successful new foreground lookup or active prefetch updates that source and query type; cache hits and failed responses do not. A source's obsolete associations are removed, while other valid sources retain theirs. A changed winning rule invalidates downstream associations observed under the previous rule. Reloading lists revalidates associations. Target and source-association counts are each limited by the number of nonempty, noncomment entries in all loaded lists, including duplicates. Shrinking the limit retains valid existing associations but prevents additions while over the limit. Capacity exhaustion, cycles, chains over 16 hops, and blocked targets cause the query to fail with a warning instead of evicting existing bindings.
+  - **Address handling:** A/AAAA records and HTTPS/SVCB hints are still added directly to the winning rule's NFT sets. Target A/AAAA records are no longer warmed in the background; they are queried on client demand or by active prefetch of their own cache entries. Error responses do not add hints to NFT sets.
+  - **Incremental updates:** Forward and reverse indexes limit recalculation to the changed source, targets, and downstream associations. Reloading a domain list revalidates the entire binding table.
 
 ### DNS Auditing — CLI
 
