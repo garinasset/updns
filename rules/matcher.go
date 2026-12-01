@@ -17,6 +17,8 @@ import (
 type Matcher struct {
 	mu          sync.RWMutex
 	domainLists map[string]*domainIndex
+	listCounts  map[string]int
+	entryCount  int
 }
 
 type PreparedDomainList struct {
@@ -28,6 +30,7 @@ type PreparedDomainList struct {
 func NewMatcher() *Matcher {
 	return &Matcher{
 		domainLists: make(map[string]*domainIndex),
+		listCounts:  make(map[string]int),
 	}
 }
 
@@ -100,14 +103,25 @@ func validPattern(pattern string) bool {
 
 func (m *Matcher) ReplaceDomainList(name string, list *PreparedDomainList) {
 	m.mu.Lock()
+	m.entryCount += list.Count - m.listCounts[name]
 	m.domainLists[name] = list.index
+	m.listCounts[name] = list.Count
 	m.mu.Unlock()
+}
+
+// EntryCount includes duplicate patterns from all successfully loaded lists.
+func (m *Matcher) EntryCount() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.entryCount
 }
 
 // ClearDomainList removes a domain list from memory
 func (m *Matcher) ClearDomainList(filename string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.entryCount -= m.listCounts[filename]
+	delete(m.listCounts, filename)
 	delete(m.domainLists, filename)
 }
 
@@ -116,6 +130,8 @@ func (m *Matcher) ClearAllDomainLists() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.domainLists = make(map[string]*domainIndex)
+	m.listCounts = make(map[string]int)
+	m.entryCount = 0
 }
 
 // Match checks if a domain matches any pattern in a domain list.

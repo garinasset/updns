@@ -45,6 +45,32 @@ func TestPrepareRemoteDomainListPatterns(t *testing.T) {
 	}
 }
 
+func TestEntryCountTracksLoadedListReplacement(t *testing.T) {
+	m := NewMatcher()
+	first, err := PrepareDomainList(strings.NewReader("# comment\na.example\na.example\n"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := PrepareDomainList(strings.NewReader("b.example\n"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ReplaceDomainList("one", first)
+	m.ReplaceDomainList("two", second)
+	if got := m.EntryCount(); got != 3 {
+		t.Fatalf("entry count = %d, want 3 including duplicates", got)
+	}
+	m.ReplaceDomainList("one", second)
+	m.ClearDomainList("two")
+	if got := m.EntryCount(); got != 1 {
+		t.Fatalf("entry count after replacement and removal = %d, want 1", got)
+	}
+	m.ClearAllDomainLists()
+	if got := m.EntryCount(); got != 0 {
+		t.Fatalf("entry count after clear = %d, want 0", got)
+	}
+}
+
 func TestConcurrentReplaceDomainList(t *testing.T) {
 	m := NewMatcher()
 	a, err := PrepareDomainList(strings.NewReader("a.example\n"), true)

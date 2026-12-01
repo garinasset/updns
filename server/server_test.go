@@ -23,6 +23,7 @@ type recordingNFTSetManager struct {
 	mu       sync.Mutex
 	added    map[string][]string
 	contents map[string][]string
+	reads    int
 }
 
 func (m *recordingNFTSetManager) has(setName, ip string) bool {
@@ -46,7 +47,31 @@ func (m *recordingNFTSetManager) FlushSet(string) error {
 func (m *recordingNFTSetManager) GetSetContents(setName string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reads++
 	return append([]string(nil), m.contents[setName]...), nil
+}
+
+func TestDNSCacheHitSkipsNFTMembershipRead(t *testing.T) {
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		writeFlightAnswer(t, w, query)
+	})
+	srv.cfg.Rules = []config.Rule{{
+		ID: "default", IgnoreDomainMatch: true, Upstreams: []string{"test"},
+		Action: "ipv4+ipv6", IPv4NFTSets: []string{"test4"},
+	}}
+	nft := &recordingNFTSetManager{added: map[string][]string{}, contents: map[string][]string{}}
+	srv.nftMgr = nft
+	if _, err := srv.queryFromWithMembership("example.test.", dns.TypeA, "", false); err != nil {
+		t.Fatal(err)
+	}
+	result, err := srv.queryFromWithMembership("example.test.", dns.TypeA, "", false)
+	if err != nil || !result.CacheHit || nft.reads != 0 {
+		t.Fatalf("DNS cache hit: result=%v error=%v reads=%d", result, err, nft.reads)
+	}
+	result, err = srv.Query("example.test.", dns.TypeA)
+	if err != nil || !result.CacheHit || !result.IPv4InSets["test4"] || nft.reads != 1 {
+		t.Fatalf("CLI cache hit: result=%v error=%v reads=%d", result, err, nft.reads)
+	}
 }
 
 func TestResolveQueryPreservesAddressFamilyAndTTL(t *testing.T) {

@@ -137,6 +137,7 @@ LuCI 界面的「缓存」选项卡, 用以配置 DNS 缓存相关设置。
 LuCI 界面的「启用缓存」开关用于启用或禁用 updns 缓存，对应配置文件 `cache_enabled` 字段，默认启用。禁用缓存时，主动预取也不会运行。
 
 - 正向缓存按响应记录的 TTL 管理；负向缓存使用响应 SOA 提供的 RFC 2308 TTL。缓存命中返回递减后的 TTL，NODATA 和 NXDOMAIN 须包含覆盖终点名称的有效 SOA，方可进行负缓存。缺少 SOA 或不符合缓存规范的响应仍正常返回，但不写入缓存。错误码响应不缓存。
+- 普通 DNS 请求命中缓存时不读取 nftables set 的展示状态；CLI 查询仍检查并显示当前 set 成员状态。
 - 收到有效的 NXDOMAIN / NODATA 后，先将响应 SOA 记录自身的 TTL 归一为 `min(SOA TTL, SOA.MINIMUM)`，首次下游响应与入缓存的 SOA 均使用该值；缓存命中按存储经过时间继续递减，不会因读取而重置 TTL。CNAME 链较短时可以使整包缓存提前到期，但不会改变 SOA.MINIMUM 字段；正向答复和直接查询 SOA 记录不做负缓存 TTL 归一化。
 - 有效不等于可缓存：上游原始 TTL 为 0、无 SOA 的 NOERROR/NXDOMAIN 及错误码响应均不入缓存；这些胜出响应仍交付等待者，保留原 RCODE。正常负缓存使用 `min(SOA TTL, SOA.MINIMUM)`；CNAME 链与终点否定结果共同缓存时，有效期还受 CNAME TTL 限制。
 - HitCount

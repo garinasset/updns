@@ -453,6 +453,10 @@ func (s *Server) Query(domain string, queryType uint16) (*QueryResult, error) {
 
 // queryFrom is Query with the requesting client's address, used for logging.
 func (s *Server) queryFrom(domain string, queryType uint16, client string) (*QueryResult, error) {
+	return s.queryFromWithMembership(domain, queryType, client, true)
+}
+
+func (s *Server) queryFromWithMembership(domain string, queryType uint16, client string, membership bool) (*QueryResult, error) {
 	if err := s.ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -468,7 +472,7 @@ func (s *Server) queryFrom(domain string, queryType uint16, client string) (*Que
 		s.applyServiceBindings(result, own)
 		return result, nil
 	}
-	result, err := s.queryRouted(domain, queryType, client, own)
+	result, err := s.queryRouted(domain, queryType, client, own, membership)
 	// A binding created while this query was resolving changes its routing;
 	// resolve again so the returned addresses reach the current nftsets.
 	if err == nil && result != nil && (s.bindings.size.Load() > 0 || strings.HasPrefix(result.route, "b:")) {
@@ -483,7 +487,7 @@ func (s *Server) queryFrom(domain string, queryType uint16, client string) (*Que
 	return result, err
 }
 
-func (s *Server) queryRouted(domain string, queryType uint16, client string, own *config.Rule) (*QueryResult, error) {
+func (s *Server) queryRouted(domain string, queryType uint16, client string, own *config.Rule, membership bool) (*QueryResult, error) {
 	cacheKey := fmt.Sprintf("%s:%d", domain, queryType)
 	route := s.routeForRule(domain, own)
 	_, cacheableType := s.cacheTypes[queryType]
@@ -512,7 +516,9 @@ func (s *Server) queryRouted(domain string, queryType uint16, client string, own
 					result.Answers = append(result.Answers, record.AAAA.String())
 				}
 			}
-			s.populateNFTMembership(result)
+			if membership {
+				s.populateNFTMembership(result)
+			}
 			return result, nil
 		}
 	}
@@ -624,7 +630,7 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 		domain := q.Name
 		queryType := q.Qtype
 
-		result, err := s.queryFrom(domain, queryType, client)
+		result, err := s.queryFromWithMembership(domain, queryType, client, false)
 		if s.logQuery {
 			logResult := result
 			if err != nil && logResult == nil {

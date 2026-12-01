@@ -131,6 +131,8 @@ The LuCI **Cache** tab controls DNS caching.
 
 The **Enable Cache** switch corresponds to `cache_enabled` and defaults to enabled. Disabling caching also prevents active prefetch from running.
 
+Ordinary DNS cache hits do not read nftables sets for display-only membership status; CLI queries still check and display current set membership.
+
 - Positive records use their response TTL. Negative entries use RFC 2308 TTL from SOA. Cache hits return decreasing TTLs. NODATA/NXDOMAIN require a valid SOA covering the terminal name; otherwise they return normally without caching. Error-code responses are not cached.
 - On valid NXDOMAIN/NODATA, the SOA record's TTL is normalized to `min(SOA TTL, SOA.MINIMUM)`. Both the initial downstream response and stored SOA use this value. Hits continue decreasing it according to elapsed storage time, without resetting it. A shorter CNAME TTL can expire the whole entry earlier but does not change SOA.MINIMUM. Positive answers and direct SOA queries do not undergo this negative-TTL normalization.
 - Validity does not imply cache eligibility: original TTL 0, NOERROR/NXDOMAIN without SOA, and error-code responses are not stored. Winning responses are still delivered to waiters with their original RCODE. Normal negative caching uses `min(SOA TTL, SOA.MINIMUM)`; a CNAME chain cached with a negative terminal result further limits the lifetime.
