@@ -99,6 +99,7 @@ type QueryResult struct {
 	UsedUpstream  string          `json:"used_upstream"`
 	Records       []dns.RR        `json:"-"`
 	Authority     []dns.RR        `json:"-"`
+	Additional    []dns.RR        `json:"-"`
 	Rcode         int             `json:"rcode"`
 	TTL           uint32          `json:"ttl"`
 	// Error is a short, normalized failure reason; set only when the query failed.
@@ -629,6 +630,7 @@ func (s *Server) metadataFor(domain string, queryType uint16, route queryRoute) 
 func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 	m := new(dns.Msg)
 	m.SetReply(r)
+	m.RecursionAvailable = len(s.upstreamsSnapshot()) > 0
 	m.Compress = false
 
 	client := clientAddr(w.RemoteAddr())
@@ -637,7 +639,13 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 		domain := q.Name
 		queryType := q.Qtype
 
-		result, err := s.queryFromWithMembership(domain, queryType, client, false)
+		var result *QueryResult
+		var err error
+		if r.RecursionDesired {
+			result, err = s.queryFromWithMembership(domain, queryType, client, false)
+		} else {
+			result, err = s.queryNonRecursive(domain, queryType, client)
+		}
 		if s.logQuery {
 			logResult := result
 			if err != nil && logResult == nil {
@@ -652,10 +660,68 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 		}
 		m.Answer = append(m.Answer, result.Records...)
 		m.Ns = append(m.Ns, result.Authority...)
+		m.Extra = append(m.Extra, result.Additional...)
 		m.Rcode = result.Rcode
 	}
 
-	w.WriteMsg(m)
+	if !r.RecursionDesired && strings.HasPrefix(w.RemoteAddr().Network(), "udp") {
+		m.Truncate(512)
+	}
+	if err := w.WriteMsg(m); err != nil {
+		logging.Warnf("failed to write DNS response: %v", err)
+	}
+}
+
+func (s *Server) queryNonRecursive(domain string, queryType uint16, client string) (*QueryResult, error) {
+	domain = strings.ToLower(dns.Fqdn(domain))
+	for attempts := 0; attempts < 3; attempts++ {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
+		route := s.routeFor(domain)
+		if route.rule != nil && isLocalAnswerAction(route.rule.Action) {
+			return s.resolveQueryForRoute(s.ctx, domain, queryType, client, "", route)
+		}
+		if result, found := s.queryLocal(domain, queryType, route); found {
+			return result, nil
+		}
+		var names []string
+		var ecs *netip.Prefix
+		if route.rule != nil {
+			names, ecs = route.rule.Upstreams, route.rule.ECS
+		} else {
+			for _, upstream := range s.upstreamsSnapshot() {
+				names = append(names, upstream.Name)
+			}
+		}
+		if len(names) == 0 {
+			return nil, errNoUpstream
+		}
+		response, upstream, err := s.resolver.ResolveNonRecursive(s.ctx, domain, queryType, names, s.cfg.QueryStrategy, ecs)
+		if err != nil {
+			s.logResolveFailure(domain, dns.Type(queryType).String(), failureRule(s.metadataFor(domain, queryType, route)), client, err)
+			return nil, err
+		}
+		s.queryMu.Lock()
+		if s.routeFor(domain).signature != route.signature {
+			s.queryMu.Unlock()
+			continue
+		}
+		s.queryMu.Unlock()
+		result := s.metadataFor(domain, queryType, route)
+		result.UsedUpstream = upstream
+		terminal, positive := resolver.PositiveTerminal(response)
+		s.processResponseWithNFT(result, queryType, response, func(rr dns.RR) bool {
+			return positive && strings.EqualFold(rr.Header().Name, terminal) && rr.Header().Class == dns.ClassINET
+		})
+		for _, rr := range response.Extra {
+			if _, isOPT := rr.(*dns.OPT); !isOPT {
+				result.Additional = append(result.Additional, dns.Copy(rr))
+			}
+		}
+		return result, nil
+	}
+	return nil, errRouteChanged
 }
 
 // FormatQueryLog renders one query log line with optional client and ECS fields.
@@ -910,6 +976,10 @@ func (s *Server) resolveQueryForRouteGuarded(ctx context.Context, domain string,
 }
 
 func (s *Server) processResponse(result *QueryResult, queryType uint16, resp *dns.Msg) {
+	s.processResponseWithNFT(result, queryType, resp, func(dns.RR) bool { return true })
+}
+
+func (s *Server) processResponseWithNFT(result *QueryResult, queryType uint16, resp *dns.Msg, nftEligible func(dns.RR) bool) {
 	result.Rcode = resp.Rcode
 	action := normalizeAction(result.Action)
 	allowIPv4 := action == "ipv4+ipv6" || action == "ipv4only"
@@ -920,20 +990,26 @@ func (s *Server) processResponse(result *QueryResult, queryType uint16, resp *dn
 		case *dns.A:
 			if allowIPv4 && (queryType == dns.TypeA || queryType == dns.TypeANY) {
 				result.Records = append(result.Records, dns.Copy(rr))
-				ipv4s = append(ipv4s, record.A.String())
+				if nftEligible(rr) {
+					ipv4s = append(ipv4s, record.A.String())
+				}
 				result.Answers = append(result.Answers, record.A.String())
 			}
 		case *dns.AAAA:
 			if allowIPv6 && (queryType == dns.TypeAAAA || queryType == dns.TypeANY) {
 				result.Records = append(result.Records, dns.Copy(rr))
-				ipv6s = append(ipv6s, record.AAAA.String())
+				if nftEligible(rr) {
+					ipv6s = append(ipv6s, record.AAAA.String())
+				}
 				result.Answers = append(result.Answers, record.AAAA.String())
 			}
 		case *dns.HTTPS, *dns.SVCB:
 			filtered, hint4, hint6 := filterServiceHints(rr, allowIPv4, allowIPv6)
 			result.Records = append(result.Records, filtered)
-			ipv4s = append(ipv4s, hint4...)
-			ipv6s = append(ipv6s, hint6...)
+			if nftEligible(rr) {
+				ipv4s = append(ipv4s, hint4...)
+				ipv6s = append(ipv6s, hint6...)
+			}
 		default:
 			result.Records = append(result.Records, dns.Copy(rr))
 		}

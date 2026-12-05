@@ -118,6 +118,10 @@ func (r *Resolver) ReplaceUpstreamsWithPrefix(prefix string, upstreams []*config
 
 // Resolve performs DNS resolution against a specific upstream
 func (r *Resolver) Resolve(ctx context.Context, domain string, queryType uint16, upstreamName string, ecs *netip.Prefix) (*dns.Msg, error) {
+	return r.resolve(ctx, domain, queryType, upstreamName, ecs, true)
+}
+
+func (r *Resolver) resolve(ctx context.Context, domain string, queryType uint16, upstreamName string, ecs *netip.Prefix, recursive bool) (*dns.Msg, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -131,7 +135,7 @@ func (r *Resolver) Resolve(ctx context.Context, domain string, queryType uint16,
 		return nil, ErrUpstreamDown
 	}
 
-	resp, err := r.query(ctx, domain, queryType, upstream, ecs)
+	resp, err := r.query(ctx, domain, queryType, upstream, ecs, recursive)
 	r.record(ctx, upstreamName, err)
 	return resp, err
 }
@@ -209,6 +213,10 @@ func allUpstreamsFailed(domain string, failures []string, allNotReady bool) erro
 // ResolveMultiple queries upstreams in order and returns the first valid
 // final response, whatever its RCODE.
 func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
+	return r.resolveMultiple(ctx, domain, queryType, upstreamNames, ecs, true)
+}
+
+func (r *Resolver) resolveMultiple(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, error) {
 	if len(upstreamNames) == 0 {
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
@@ -219,7 +227,7 @@ func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		resp, err := r.Resolve(ctx, domain, queryType, name, ecs)
+		resp, err := r.resolve(ctx, domain, queryType, name, ecs, recursive)
 		if err == nil {
 			return resp, name, nil
 		}
@@ -238,6 +246,10 @@ func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType
 // ResolveConcurrent queries all upstreams at once and returns the first valid
 // final response, whatever its RCODE; the remaining queries are canceled.
 func (r *Resolver) ResolveConcurrent(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
+	return r.resolveConcurrent(ctx, domain, queryType, upstreamNames, ecs, true)
+}
+
+func (r *Resolver) resolveConcurrent(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, error) {
 	if len(upstreamNames) == 0 {
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
@@ -252,7 +264,7 @@ func (r *Resolver) ResolveConcurrent(ctx context.Context, domain string, queryTy
 	respChan := make(chan answer, len(upstreamNames))
 	for _, name := range upstreamNames {
 		go func(upstreamName string) {
-			resp, err := r.Resolve(ctx, domain, queryType, upstreamName, ecs)
+			resp, err := r.resolve(ctx, domain, queryType, upstreamName, ecs, recursive)
 			respChan <- answer{resp, upstreamName, err}
 		}(name)
 	}
@@ -298,10 +310,10 @@ func upstreamFailure(name string, response *dns.Msg, err error) string {
 }
 
 // query performs the actual DNS query based on protocol
-func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, upstream *config.UpstreamDNS, ecs *netip.Prefix) (*dns.Msg, error) {
+func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, upstream *config.UpstreamDNS, ecs *netip.Prefix, recursive bool) (*dns.Msg, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(domain), queryType)
-	msg.RecursionDesired = true
+	msg.RecursionDesired = recursive
 	addECS(msg, ecs)
 
 	timeout := time.Duration(upstream.Timeout) * time.Second
@@ -320,6 +332,9 @@ func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, u
 		}
 		if resp.Truncated {
 			return nil, errors.New("DNS response is still truncated")
+		}
+		if !recursive {
+			return resp, nil
 		}
 		if combined == nil {
 			combined = resp
@@ -615,6 +630,15 @@ func responseTerminal(question dns.Question, response *dns.Msg) (string, bool, e
 		}
 		name = target
 	}
+}
+
+// PositiveTerminal identifies a complete positive answer without following it.
+func PositiveTerminal(response *dns.Msg) (string, bool) {
+	if response == nil || response.Rcode != dns.RcodeSuccess || len(response.Question) != 1 {
+		return "", false
+	}
+	name, positive, err := responseTerminal(response.Question[0], response)
+	return name, err == nil && positive
 }
 
 // ExtractIPs extracts IPv4 and IPv6 addresses from DNS response
