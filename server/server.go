@@ -45,6 +45,7 @@ type Server struct {
 	flights             map[string]*queryFlight
 	nonrecursiveFlights map[nonrecursiveKey]*nonrecursiveFlight
 	preloading          int
+	preloadWake         chan struct{}
 	nftRefreshNow       chan struct{}
 	logQuery            bool
 	started             bool
@@ -117,6 +118,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 		stopChan:      make(chan struct{}),
 		ctx:           ctx,
 		cancel:        cancel,
+		preloadWake:   make(chan struct{}, 1),
 		nftRefreshNow: make(chan struct{}, 1),
 		logQuery:      cfg.LogQuery,
 		warnLimit:     newWarnLimiter(warnInterval),
@@ -536,6 +538,7 @@ func (s *Server) queryRouted(domain string, queryType uint16, client string, own
 		delete(s.flights, cacheKey)
 		if flight.preload {
 			s.preloading--
+			s.wakePreloader()
 		}
 		flight = nil
 	}
@@ -571,24 +574,42 @@ func (s *Server) queryRouted(domain string, queryType uint16, client string, own
 }
 
 func (s *Server) preloadLoop() {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
 	for {
+		next, scheduled := s.preloadCacheEntries()
+		var timerC <-chan time.Time
+		if scheduled {
+			timer.Reset(max(time.Until(next), 0))
+			timerC = timer.C
+		}
 		select {
-		case <-ticker.C:
-			s.preloadCacheEntries()
+		case <-timerC:
+		case <-s.preloadWake:
 		case <-s.stopChan:
 			return
 		}
+		timer.Stop()
 	}
 }
 
-func (s *Server) preloadCacheEntries() {
+func (s *Server) wakePreloader() {
+	if !s.cfg.CachePrefetch {
+		return
+	}
+	select {
+	case s.preloadWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) preloadCacheEntries() (time.Time, bool) {
 	s.queryMu.Lock()
 	defer s.queryMu.Unlock()
 	limit := preloadConcurrency(s.cfg.CacheSize)
 	if s.cache == nil || s.ctx.Err() != nil || s.preloading >= limit {
-		return
+		return time.Time{}, false
 	}
 	entries, epoch := s.cache.TakePreloads(limit - s.preloading)
 	for _, entry := range entries {
@@ -606,6 +627,10 @@ func (s *Server) preloadCacheEntries() {
 			s.startQueryLocked(key, entry.Query, entry.QueryType, "", own, route.signature, entry, epoch, true)
 		}
 	}
+	if s.preloading >= limit {
+		return time.Time{}, false
+	}
+	return s.cache.NextPreload()
 }
 
 func (s *Server) queryMetadata(domain string, queryType uint16) *QueryResult {
@@ -1182,6 +1207,7 @@ func (s *Server) ClearCache() {
 	s.preloading = 0
 	if s.cache != nil {
 		s.cache.Clear()
+		s.wakePreloader()
 		if s.started {
 			s.publishCacheSize()
 		}

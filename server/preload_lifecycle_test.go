@@ -449,6 +449,126 @@ func TestScanDoesNotWaitForSlowBatch(t *testing.T) {
 	}
 }
 
+func TestPreloadSchedulerWakesForEarlierForegroundEntry(t *testing.T) {
+	requests := make(chan string, 8)
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		name := query.Question[0].Name
+		requests <- name
+		response := new(dns.Msg)
+		response.SetReply(query)
+		ttl := uint32(100)
+		if name == "early.example." {
+			ttl = 1
+		}
+		response.Answer = []dns.RR{&dns.A{
+			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: ttl},
+			A:   net.IPv4(192, 0, 2, 1),
+		}}
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	srv.preloadWG.Add(1)
+	go func() {
+		defer srv.preloadWG.Done()
+		srv.preloadLoop()
+	}()
+	for _, name := range []string{"late.example.", "early.example."} {
+		if _, err := srv.Query(name, dns.TypeA); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-requests; got != name {
+			t.Fatalf("foreground query = %s, want %s", got, name)
+		}
+	}
+	select {
+	case got := <-requests:
+		if got != "early.example." {
+			t.Fatalf("prefetched %s instead of earlier entry", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("scheduler did not wake for earlier entry")
+	}
+}
+
+func TestPreloadSchedulerImmediatelyFillsFreedSlot(t *testing.T) {
+	started := make(chan struct{}, 32)
+	releaseOne := make(chan struct{}, 1)
+	releaseAll := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(releaseAll) }) }
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		started <- struct{}{}
+		select {
+		case <-releaseOne:
+		case <-releaseAll:
+		}
+		writeFlightAnswer(t, w, query)
+	})
+	defer unblock()
+	limit := preloadConcurrency(srv.cfg.CacheSize)
+	for i := 0; i <= limit; i++ {
+		seedPreload(srv, fmt.Sprintf("slot%d.example.", i), -time.Second)
+	}
+	srv.preloadCacheEntries()
+	for i := 0; i < limit; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("initial prefetch did not start")
+		}
+	}
+	srv.preloadWG.Add(1)
+	go func() {
+		defer srv.preloadWG.Done()
+		srv.preloadLoop()
+	}()
+	releaseOne <- struct{}{}
+	select {
+	case <-started:
+	case <-time.After(90 * time.Millisecond):
+		t.Fatal("scheduler did not immediately fill freed slot")
+	}
+	srv.queryMu.Lock()
+	if srv.preloading > limit {
+		t.Errorf("preloads %d exceed limit %d", srv.preloading, limit)
+	}
+	srv.queryMu.Unlock()
+}
+
+func TestPreloadSchedulerRetriesFailedEntryAtExpiry(t *testing.T) {
+	requests := make(chan struct{}, 4)
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		requests <- struct{}{}
+		response := new(dns.Msg)
+		response.SetRcode(query, dns.RcodeServerFailure)
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	seedPreload(srv, "retry.example.", 500*time.Millisecond)
+	srv.preloadWG.Add(1)
+	go func() {
+		defer srv.preloadWG.Done()
+		srv.preloadLoop()
+	}()
+	select {
+	case <-requests:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial prefetch did not start")
+	}
+	select {
+	case <-requests:
+		t.Fatal("failed prefetch retried before expiry")
+	case <-time.After(200 * time.Millisecond):
+	}
+	select {
+	case <-requests:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed prefetch was not retried at expiry")
+	}
+}
+
 func TestClearCancelsWaitersAndPreventsResurrection(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

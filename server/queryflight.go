@@ -135,6 +135,9 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 					}
 				}
 				committed := s.cache.Commit(key, previous, epoch, replacement)
+				if committed {
+					s.wakePreloader()
+				}
 				if committed && s.started && (replacement != nil || previous != nil) {
 					s.publishCacheSize()
 				}
@@ -142,6 +145,7 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 			delete(s.flights, key)
 			if preload {
 				s.preloading--
+				s.wakePreloader()
 			}
 		}
 		flight.result, flight.err = result, err

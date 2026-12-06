@@ -164,15 +164,15 @@ The selection applies to the whole response by query type, including any CNAME c
 The **Cache Prefetch** switch enables active prefetch, corresponds to `cache_prefetch`, and defaults to enabled.
 
 - If the new field is absent, its default is `1`.
-- Every 100 ms, entries that have consumed at least 80% of their original TTL (at most 20% remaining) become pending, including expired entries. Pending excludes in-flight tasks. Tasks start in earliest-original-expiration order. The global background concurrency limit is `max(16, min(ceil(cache_size / 128), 64))`, using configured capacity; the default `2048` gives `16`. Each scan fills free slots; slow tasks do not block later scans. Every entry can be prefetched, without filtering by HitCount or current demand.
+- Entries that have consumed at least 80% of their original TTL (at most 20% remaining) become pending, including expired entries. The scheduler waits for the earliest prefetch time or cache and task changes rather than polling. Pending excludes in-flight tasks, which start in earliest-original-expiration order. The global background concurrency limit is `max(16, min(ceil(cache_size / 128), 64))`, using configured capacity; the default `2048` gives `16`. A completed task immediately frees a slot for a pending task. Every entry can be prefetched, without filtering by HitCount or current demand.
 - Refresh first queries the entry's original winning upstream. A successful result is used directly; on failure, other members are tried according to the current strategy.
 - **Foreground behavior with active prefetch enabled**
   - Unexpired: immediately return decreasing-TTL cache data with path `Cache Hit`.
   - Expired and being prefetched: wait for that same task, with path `Prefetch Hit`. Success returns the new answer; failure returns failure, never expired data. Logs and CLI retain this path. Reusing a prefetch result does not count as a cache hit.
   - Expired but not being prefetched, or never cached: start foreground resolution immediately, with path `Upstream Query`, unconstrained by the background limit. Other foreground requests for the same key and background scans share that task without duplicate queries.
-- A successful cacheable refresh with TTL greater than 0 replaces the corresponding old version and inherits HitCount. On failure, TTL 0, or an uncacheable winning response (such as an error code or a negative answer without SOA), an unexpired old entry keeps its answer, original expiration, path, and count, with retry delayed until its original expiration to avoid retries every 100 ms. An expired old entry is deleted, without stale answers or retained hit history.
+- A successful cacheable refresh with TTL greater than 0 replaces the corresponding old version and inherits HitCount. On failure, TTL 0, or an uncacheable winning response (such as an error code or a negative answer without SOA), an unexpired old entry keeps its answer, original expiration, path, and count, with retry delayed until its original expiration to avoid immediate repeated retries. An expired old entry is deleted, without stale answers or retained hit history.
 - Validity does not imply cache eligibility: TTL 0, NOERROR/NXDOMAIN without SOA, and error-code responses are not stored or periodically prefetched. Winners still reach waiters with the original RCODE. Negative TTL uses `min(SOA TTL, SOA.MINIMUM)`, further limited by a CNAME chain when present.
-- Background task count is not network request count: foreground queries, upstream concurrency, CNAME completion, and TCP retries can add requests. The 100 ms interval is not a completion deadline.
+- Background task count is not network request count: foreground queries, upstream concurrency, CNAME completion, and TCP retries can add requests. The concurrency limit is not a rate limit; immediate replacement can increase the upstream request rate when many entries become due together.
 - Each waiter receives an independent copy of in-flight results, avoiding concurrent modification of DNS messages. Network I/O holds neither cache nor scheduling locks. Clearing cancels existing tasks and wakes waiters; stopping cancels and waits for the scheduler and all resolution tasks.
 
 ### Logging
@@ -274,7 +274,7 @@ updns reads `/etc/hosts`, hosts files under `/tmp/hosts/`, and DHCP leases direc
 
 ### Data Structures and Performance
 
-The cache uses a hash table and three indexed min-heaps: LFU eviction priority, refresh scheduling time, and ready-task expiration. Hit-priority updates, insertion/deletion, and individual scheduling are O(log N); idle scanning is O(1). Entries enter the ready queue only at state transitions, avoiding a complete scan, sort, and DNS-record copy every 100 ms. All indexes remove entries synchronously with deletion, without unbounded stale-node accumulation. Total space is O(N), with the in-flight map proportional to actual shared resolutions.
+The cache uses a hash table and three indexed min-heaps: LFU eviction priority, refresh scheduling time, and ready-task expiration. Hit-priority updates, insertion/deletion, and individual scheduling are O(log N). The scheduler sleeps when there is no work, and entries enter the ready queue only at state transitions, avoiding periodic full scans, sorting, and DNS-record copies. All indexes remove entries synchronously with deletion, without unbounded stale-node accumulation. Total space is O(N), with the in-flight map proportional to actual shared resolutions.
 
 ### GitHub Actions package repository
 

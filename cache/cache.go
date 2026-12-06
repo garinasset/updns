@@ -219,6 +219,19 @@ func (c *Cache) TakePreloads(limit int) ([]*CacheEntry, uint64) {
 	return selected, c.epoch
 }
 
+// NextPreload returns the next scheduled refresh, or an immediate time for ready entries.
+func (c *Cache) NextPreload() (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ready.Len() > 0 {
+		return time.Time{}, true
+	}
+	if c.due.Len() > 0 {
+		return c.due.nodes[0].refresh, true
+	}
+	return time.Time{}, false
+}
+
 // Commit prevents old work from overwriting or resurrecting deleted entries.
 func (c *Cache) Commit(key string, previous *CacheEntry, epoch uint64, replacement *CacheEntry) bool {
 	c.mu.Lock()

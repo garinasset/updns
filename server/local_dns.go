@@ -352,6 +352,7 @@ func (s *Server) discardLocalCache(domain string, queryType uint16) {
 		key := cacheKeyFor(domain, queryType)
 		if previous, _ := s.cache.Snapshot(key); previous != nil {
 			s.cache.Remove(key)
+			s.wakePreloader()
 			if s.started {
 				s.publishCacheSize()
 			}
