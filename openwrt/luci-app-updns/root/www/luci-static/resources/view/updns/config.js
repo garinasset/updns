@@ -771,18 +771,82 @@ function addStatusStyles() {
 	].join('')));
 }
 
+function operationMode(port) {
+	port = port || '153';
+	if (!/^\d+$/.test(port) || +port < 1 || +port > 65535)
+		return null;
+	return +port === 53 ? 'local' : (+port === 153 ? 'dnsmasq' : 'custom');
+}
+
+function configuredModeLabel() {
+	switch (operationMode(uci.get('updns', 'general', 'port'))) {
+	case 'local':
+		return _('Local DNS Server');
+	case 'dnsmasq':
+		return _('dnsmasq Upstream');
+	case 'custom':
+		return _('Custom Port');
+	default:
+		return _('Unavailable');
+	}
+}
+
+function serviceRunning(status) {
+	var service = status && status.updns;
+	var instances = service && service.instances || {};
+	return Object.keys(instances).some(function(name) {
+		return instances[name].running === true;
+	});
+}
+
+function readServiceStatus() {
+	function readService() {
+		return callServiceList('updns').catch(function(error) {
+			return { error: error };
+		});
+	}
+
+	return readService().then(function(status) {
+		if (status.error || serviceRunning(status) || uci.get('updns', 'general', 'enabled') !== '1')
+			return { status: status, applying: false };
+
+		return fs.exec('/usr/bin/flock', [
+			'-n', '/var/lock/updns-integration.lock', '/bin/true'
+		]).then(function(result) {
+			if (result.code === 1 && !result.stderr)
+				return { status: status, applying: true };
+			if (result.code !== 0)
+				return { status: { error: new Error('Failed to check integration lock') }, applying: false };
+			return readService().then(function(current) {
+				return { status: current, applying: false };
+			});
+		}).catch(function(error) {
+			return { status: { error: error }, applying: false };
+		});
+	});
+}
+
+function serviceState(result, enabled) {
+	if (result.status.error)
+		return { icon: '⚪', label: _('Unavailable') };
+	if (serviceRunning(result.status))
+		return { icon: '🟢', label: _('Running') };
+	if (!enabled)
+		return { icon: '🔴', label: _('Stopped') };
+	if (result.applying)
+		return { icon: '🟡', label: _('Applying') };
+	return { icon: '⚪', label: _('Unavailable') };
+}
+
 function arrangeTabbedMap(node, data, localResolvers) {
 	var sections = Array.from(node.children).filter(function(child) {
 		return child.classList.contains('cbi-section');
 	});
-	var service = data[1] && data[1].updns;
-	var instances = service && service.instances || {};
-	var running = Object.keys(instances).some(function(name) {
-		return instances[name].running === true;
-	});
+	var service = data[1];
+	var running = serviceRunning(service.status);
 	var enabled = uci.get('updns', 'general', 'enabled') === '1';
-	var serviceUnavailable = !!(data[1] && data[1].error) || (enabled && !running);
-	var cache = data[1] && !data[1].error
+	var state = serviceState(service, enabled);
+	var cache = !service.status.error
 		? (running && data[2] && !data[2].error
 			? String(data[2]).trim()
 			: (running ? _('Unavailable') : '0'))
@@ -796,19 +860,19 @@ function arrangeTabbedMap(node, data, localResolvers) {
 						'class': 'updns-status-icon',
 						'id': 'updns-service-icon',
 						'aria-hidden': 'true'
-					}, serviceUnavailable ? '⚪' : (running ? '🟢' : '🔴')),
-					E('span', { 'id': 'updns-service-label' }, serviceUnavailable
-						? _('Unavailable')
-						: (running ? _('Running') : _('Stopped')))
+					}, state.icon),
+					E('span', { 'id': 'updns-service-label' }, state.label)
 			]),
-			E('p', { 'class': 'updns-status-label' }, _('Cache Entries')),
+			E('p', { 'class': 'updns-status-label' }, _('Operation Mode')),
+			E('p', { 'class': 'updns-status-value', 'id': 'updns-operation-mode' }, configuredModeLabel()),
+			E('p', { 'class': 'updns-status-label' }, _('Cached Entries')),
 			E('p', { 'class': 'updns-status-value' }, [
 				E('span', { 'id': 'updns-cache-count' }, cache)
 			])
 		])
 	]);
 	var tabTitles = [
-		_('Settings and Port'),
+		_('Settings and Operation'),
 		_('Upstream DNS'),
 		_('Domain Lists'),
 		_('Cache'),
@@ -861,33 +925,29 @@ function updateRuntimeStatus(root) {
 		return Promise.resolve();
 
 	return Promise.all([
-		callServiceList('updns').catch(function(error) {
-			return { error: error };
-		}),
+		readServiceStatus(),
 		callCacheSize('/tmp/updns_cache_size').catch(function(error) {
 			return { error: error };
 		})
 	]).then(function(data) {
-		var service = data[0] && data[0].updns;
-		var instances = service && service.instances || {};
-		var running = Object.keys(instances).some(function(name) {
-			return instances[name].running === true;
-		});
+		var service = data[0];
+		var running = serviceRunning(service.status);
 		var state = root.querySelector('#updns-service-state');
 		var icon = root.querySelector('#updns-service-icon');
 		var label = root.querySelector('#updns-service-label');
+		var mode = root.querySelector('#updns-operation-mode');
 		var cache = root.querySelector('#updns-cache-count');
 		var enabled = uci.get('updns', 'general', 'enabled') === '1';
 
 		if (state && icon && label) {
-			var unavailable = !!(data[0] && data[0].error) || (enabled && !running);
-			icon.textContent = unavailable ? '⚪' : (running ? '🟢' : '🔴');
-			label.textContent = unavailable
-				? _('Unavailable')
-				: (running ? _('Running') : _('Stopped'));
+			var display = serviceState(service, enabled);
+			icon.textContent = display.icon;
+			label.textContent = display.label;
 		}
+		if (mode)
+			mode.textContent = configuredModeLabel();
 		if (cache) {
-			if (data[0] && data[0].error)
+			if (service.status.error)
 				cache.textContent = _('Unavailable');
 			else if (!running)
 				cache.textContent = '0';
@@ -900,6 +960,7 @@ function updateRuntimeStatus(root) {
 }
 
 return view.extend({
+
 	load: function() {
 		var config = uci.load('updns').then(function() {
 			if (uci.get('updns', 'general', 'use_local_resolv') !== '1')
@@ -922,9 +983,7 @@ return view.extend({
 
 		return Promise.all([
 			config,
-			callServiceList('updns').catch(function(error) {
-				return { error: error };
-			}),
+			config.then(readServiceStatus),
 			callCacheSize('/tmp/updns_cache_size').catch(function(error) {
 				return { error: error };
 			}),
@@ -947,16 +1006,73 @@ return view.extend({
 		var s, o, ipv4NFTOption, ipv6NFTOption;
 		var dynamicOptionRefreshers = [];
 
-		s = m.section(form.NamedSection, 'general', 'updns', _('Settings and Port'));
+		s = m.section(form.NamedSection, 'general', 'updns', _('Settings and Operation'));
 		o = s.option(form.Flag, 'enabled', _('Enable updns'),
 			_('Start or stop the updns service.'));
 		o.default = '0';
 		o.rmempty = false;
-		o = s.option(form.Value, 'port', _('Port'),
+		var modeDescriptions = {
+			'local': _('updns listens on local port 53 to provide DNS resolution for network clients.'),
+			'dnsmasq': _('updns listens on local port 153, and dnsmasq forwards DNS requests to it.'),
+			'custom': _('updns listens independently for DNS requests on the specified port for other services or clients.')
+		};
+		var mode = s.option(form.ListValue, '_operation_mode', _('Operation Mode'));
+		mode.value('local', _('Local DNS Server'));
+		mode.value('dnsmasq', _('dnsmasq Upstream'));
+		mode.value('custom', _('Custom Port'));
+		mode.rmempty = false;
+		mode.load = function(section_id) {
+			return operationMode(this.map.data.get('updns', section_id, 'port')) || 'custom';
+		};
+		mode.write = mode.remove = function() {};
+		var renderModeFrame = mode.renderFrame;
+		mode.renderFrame = function(section_id) {
+			this.description = modeDescriptions[this.cfgvalue(section_id)];
+			return renderModeFrame.apply(this, arguments);
+		};
+
+		var port = s.option(form.Value, 'port', _('Port'),
 			_('UDP and TCP port on which updns accepts DNS queries.'));
-		o.datatype = 'port';
-		o.default = '153';
-		o.rmempty = false;
+		port.datatype = 'port';
+		port.default = '153';
+		port.rmempty = false;
+		port.validate = function(section_id, value) {
+			if (!/^\d+$/.test(value) || +value < 1 || +value > 65535)
+				return _('Enter a port between 1 and 65535.');
+			if ((mode.formvalue(section_id) || mode.cfgvalue(section_id)) === 'custom' &&
+			    (+value === 53 || +value === 153))
+				return _('Custom port must not be 53 or 153.');
+			return true;
+		};
+		var parsePort = port.parse;
+		port.parse = function(section_id) {
+			this.triggerValidation(section_id);
+			return parsePort.apply(this, arguments);
+		};
+		var customPort = '';
+		var previousMode;
+		var renderPortWidget = port.renderWidget;
+		port.renderWidget = function(section_id, option_index, cfgvalue) {
+			previousMode = mode.cfgvalue(section_id);
+			customPort = previousMode === 'custom' ? String(cfgvalue) : '';
+			var node = renderPortWidget.apply(this, arguments);
+			node.querySelector('input').disabled = previousMode !== 'custom' || this.map.readonly;
+			return node;
+		};
+		mode.onchange = function(ev, section_id, value) {
+			var widget = port.getUIElement(section_id);
+			var field = this.map.findElement('data-field', this.cbid(section_id));
+			if (!widget)
+				return;
+			if (previousMode === 'custom')
+				customPort = widget.getValue();
+			widget.setValue(value === 'local' ? '53' : (value === 'dnsmasq' ? '153' : customPort));
+			widget.node.querySelector('input').disabled = value !== 'custom' || this.map.readonly;
+			previousMode = value;
+			if (field)
+				field.querySelector('.cbi-value-description').textContent = modeDescriptions[value];
+			widget.triggerValidation();
+		};
 		o = s.option(form.Flag, 'use_local_resolv', _('Use Local Resolv File'),
 			_('Automatically load nameservers from the resolver file below as UDP upstreams and check for changes while running.'));
 		o.default = '1';

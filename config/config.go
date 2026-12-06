@@ -130,6 +130,38 @@ type uciSection struct {
 	lists   map[string][]string
 }
 
+// LoadGeneralState reads the service enablement and port without requiring
+// unrelated DNS settings to be valid.
+func LoadGeneralState(configPath string) (bool, int, error) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return false, 0, fmt.Errorf("read UCI config %s: %w", configPath, err)
+	}
+	sections, err := parseUCI(data)
+	if err != nil {
+		return false, 0, fmt.Errorf("parse UCI config %s: %w", configPath, err)
+	}
+	defaults := DefaultConfig()
+	enabled, port := defaults.Enabled, defaults.Port
+	for _, section := range sections {
+		if section.kind != "updns" || section.name != "general" {
+			continue
+		}
+		enabled, err = parseBoolOption(section, "enabled", enabled)
+		if err != nil {
+			return false, 0, fmt.Errorf("invalid updns.general option: %w", err)
+		}
+		port, err = parseIntOption(section, "port", port)
+		if err != nil {
+			return false, 0, fmt.Errorf("invalid updns.general option: %w", err)
+		}
+		if port < 1 || port > 65535 {
+			return false, 0, fmt.Errorf("updns.general.port must be between 1 and 65535")
+		}
+	}
+	return enabled, port, nil
+}
+
 // LoadFromUCI parses the standard OpenWrt UCI config format.
 func LoadFromUCI(configPath string) (*Config, error) {
 	cfg := DefaultConfig()

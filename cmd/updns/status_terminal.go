@@ -338,7 +338,8 @@ func unavailableStatusFrame(err error, width, height int) (string, int, int, int
 	for i, line := range append(append([]string{border}, lines...), bottom) {
 		fmt.Fprintf(&frame, "\x1b[%d;1H%s", i+1, line)
 		if i > 0 && i <= len(lines) {
-			frame.WriteString(strings.Repeat(" ", max(0, boxWidth-1-uniseg.StringWidth(line))) + "│")
+			frame.WriteString(strings.Repeat(" ", max(0, boxWidth-1-uniseg.StringWidth(line))))
+			frame.WriteString("│")
 		}
 	}
 	fmt.Fprintf(&frame, "\x1b[%d;1H%s", len(lines)+3, fitStatusLine("q quit | Retrying every 1s", boxWidth))

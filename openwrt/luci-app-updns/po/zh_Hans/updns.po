@@ -109,20 +109,50 @@ msgstr "运行中"
 msgid "Stopped"
 msgstr "已停止"
 
+msgid "Applying"
+msgstr "应用中"
+
 msgid "Unavailable"
 msgstr "不可用"
 
-msgid "Cache Entries"
-msgstr "缓存条目数"
+msgid "Cached Entries"
+msgstr "已缓存条目"
 
-msgid "Settings and Port"
-msgstr "设置及端口"
+msgid "Settings and Operation"
+msgstr "设置与运行"
 
 msgid "Enable updns"
 msgstr "启用"
 
 msgid "Start or stop the updns service."
 msgstr "启动或停止 updns 服务。"
+
+msgid "Operation Mode"
+msgstr "运行模式"
+
+msgid "Local DNS Server"
+msgstr "本地 DNS 服务器"
+
+msgid "dnsmasq Upstream"
+msgstr "dnsmasq 的上游"
+
+msgid "Custom Port"
+msgstr "自定义端口"
+
+msgid "updns listens on local port 53 to provide DNS resolution for network clients."
+msgstr "updns 监听本机 53 端口，为网络客户端提供 DNS 解析服务。"
+
+msgid "updns listens on local port 153, and dnsmasq forwards DNS requests to it."
+msgstr "updns 监听本机 153 端口，由 dnsmasq 向其转发 DNS 请求。"
+
+msgid "updns listens independently for DNS requests on the specified port for other services or clients."
+msgstr "updns 在指定端口独立监听 DNS 请求，供其他服务或客户端使用。"
+
+msgid "Enter a port between 1 and 65535."
+msgstr "请输入 1 到 65535 之间的端口。"
+
+msgid "Custom port must not be 53 or 153."
+msgstr "自定义端口不能为 53 或 153。"
 
 msgid "Port"
 msgstr "端口"

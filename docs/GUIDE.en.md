@@ -34,9 +34,9 @@ The packaged configuration includes five upstreams: Tencent-UDP, Google-DoH, Clo
 
 - “Default upstreams” means only the entries supplied in the packaged configuration for quick setup. They can be edited or deleted; deleting all of them does not automatically restore them.
 
-### Settings and Port
+### Settings and Operation
 
-The LuCI **Settings and Port** tab configures the listening port and related settings.
+The LuCI **Settings and Operation** tab configures the operating mode and related settings.
 
 #### 1. Enable
 
@@ -60,14 +60,16 @@ The **Enable** switch starts or stops updns and corresponds to `general.enabled`
   - `disable` only disables boot autostart. It neither stops the process immediately nor changes `general.enabled`.
   - `start` starts the process only when `general.enabled=1`; it does not start another instance if one is already running.
   - `restart` performs `stop` (stopping the process and clearing nftables sets), then `start`. The restarted process builds a new cache.
-  - `reload` enables boot autostart and restarts when `general.enabled=1`; when it is `0`, it stops the service and disables boot autostart.
+  - `reload` applies the configuration according to `general.enabled`:
+    - `1`: Apply the mode based on the port, coordinate dnsmasq, start updns, and enable boot autostart.
+    - `0`: Stop updns, safely clean up recorded integration entries, and disable boot autostart.
   - `stop` stops the process without changing `general.enabled` or boot autostart. The in-process cache disappears on exit, and the OS reclaims process memory. The sets referenced by the current configuration are then cleared.
   - Saving and applying in LuCI triggers `reload`.
     - The service and ucitrack use the same configuration reload command, allowing procd to coalesce triggers for a single change instead of restarting twice. ucitrack also applies enable changes while the service is stopped.
 
-#### 2. Port
+#### 2. Operation Mode and Port
 
-The **Port** field configures the UDP and TCP port accepting DNS queries. The default is `153`.
+The mode is derived from the port; no separate UCI mode is saved. **Local DNS Server** uses 53, **dnsmasq Upstream** uses 153, and **Custom Port** accepts 1–65535 except 53 and 153. The port remains visible and is read-only in the first two modes. The default is 153.
 
 #### 3. Use Local Resolv File
 
@@ -326,14 +328,14 @@ See [`openwrt/updns/root/etc/config/updns`](../openwrt/updns/root/etc/config/upd
 
 ## LuCI Product and Frontend Reference
 
-The entry is **Services → Turnout DNS**, at `/admin/services/updns`. The page has Running Status, Settings and Port, Upstream DNS, Domain Lists, Cache, Logging, and Rules areas.
+The entry is **Services → Turnout DNS**, at `/admin/services/updns`. The page has Running Status, Settings and Operation, Upstream DNS, Domain Lists, Cache, Logging, and Rules areas.
 
 ### Page and Configuration Model
 
 | Area              | UCI section / fields                                                                                                                              | Behavior                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Running Status    | Service status and cache status file                                                                                                              | Display service state and cache count, with periodic refresh                                                                                        |
-| Settings and Port | `updns.general`: `enabled`, `port`, `use_local_resolv`, `local_resolv_file`, `query_strategy`                                         | Service control, listening port, local resolvers, and upstream strategy                                                                             |
+| Running Status    | Service status, configured port, and cache status file                                                                                             | Display service state, configured operation mode, and cached entries, with periodic refresh                                                          |
+| Settings and Operation | `updns.general`: `enabled`, `port`, `use_local_resolv`, `local_resolv_file`, `query_strategy`                                    | Service control, operation mode, local resolvers, and upstream strategy                                                                             |
 | Upstream DNS      | `updns.upstream`: `name`, `address`, `protocol`, `timeout`                                                                              | Manage UDP/TCP/DoT/DoH upstreams; custom entries can be reordered, imported local entries stay at the top and cannot be edited, deleted, or dragged |
 | Domain Lists      | `updns.domainlist`: `name`, `file`, optional `url` and `update_interval`                                                                     | Manage local or URL lists referenced by rules                                                                                                     |
 | Cache             | `updns.general`: `cache_enabled`, `cache_size`, `cache_rr`, `cache_prefetch`                                                              | Cache enablement, capacity, query types, and active prefetch                                                                                        |
@@ -357,7 +359,9 @@ A rule with **Do not match (fallback rule)** (`domain_match='0'`) becomes the fa
 | Packaged backend UCI              | [`updns`](../openwrt/updns/root/etc/config/updns)                                                                               |
 | Package metadata and dependencies | [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile), [`openwrt/updns/Makefile`](../openwrt/updns/Makefile) |
 
-The page reads and saves UCI. Imported local upstreams appear as generated `local-resolv-N` entries. Global ordering determines the candidate sequence when neither an ordinary rule nor fallback applies; explicit rule upstreams retain their own reference order, with actual queries following the selected strategy. Service status comes from rpcd `service.list`, cache count from `/tmp/updns_cache_size`, and nftables sets from `nft list sets`, filtered by set type into IPv4 and IPv6 options. Domain-list files use rpcd file interfaces.
+The page reads and saves UCI. Imported local upstreams appear as generated `local-resolv-N` entries. Global ordering determines the candidate sequence when neither an ordinary rule nor fallback applies; explicit rule upstreams retain their own reference order, with actual queries following the selected strategy. Service status comes from rpcd `service.list`, operation mode from the configured port even when the service is stopped, and cached entries from `/tmp/updns_cache_size`. The page obtains nftables sets from `nft list sets` and filters them by set type into IPv4 and IPv6 options. Domain-list files use rpcd file interfaces.
+
+When the service is enabled but not running, its status is “Applying” while configuration is being applied and “Unavailable” if the process remains stopped afterward.
 
 Generated and custom upstreams use the same columns and right-side drag/edit/delete controls. All three controls are disabled for generated entries, with tooltips identifying their automatic origin.
 
@@ -420,52 +424,25 @@ For test/development environments, see [`scripts/build-openwrt.sh`](../scripts/b
 
 The repository's `artifacts/` directory holds the latest successfully built and tested packages. Replace a component's old package only after its new package passes validation.
 
-### Operating Modes
+### Operation Mode
 
-updns supports two modes: **standalone** or **as the upstream of dnsmasq**. Choose whichever suits your needs.
+When enabled and applied:
 
-#### Standalone
+- **Local DNS Server**: updns listens on 53; dnsmasq's `port` is set to `0`, and DHCPv4 option 6 announces the router IPv4 address on applicable networks. Configure IPv6 RA/DHCPv6 DNS announcements separately.
+- **dnsmasq Upstream**: updns listens on 153; dnsmasq uses its default port 53 and resolves requests using `127.0.0.1#153` and other configured upstreams.
+- **Custom Port**: updns cleans up recorded entries that can still be identified safely. A dnsmasq `port` other than the default 53 is removed and dnsmasq is restarted.
 
-Use updns as the local DNS server, with clients sending DNS queries directly to it.
+updns records only upstream and option 6 entries it added; identical user-provided entries remain under user management. Disabling or switching modes cleans safely identifiable recorded entries and skips entries that were changed or cannot be identified safely. Disabling leaves dnsmasq on its current port. Direct `stop` is temporary and preserves managed configuration. An upgrade first cleans recorded entries and reapplies the current mode if enabled.
 
-```sh
-uci set dhcp.@dnsmasq[0].port='0'
-uci commit dhcp
+Automatic integration requires one identifiable dnsmasq instance. Local mode additionally requires named DHCP sections on static interfaces with one unambiguous IPv4 address. With multiple dnsmasq instances, DHCP relay, or pending DHCP changes that conflict with integration or its dependencies, updns applies only its own configuration. Unrelated pending changes are preserved and integration proceeds. Port conflicts, conflicting option 6 settings, and unsupported configuration are reported in `logread -e updns`. LuCI uses its native save-and-apply flow; check the background service status after applying configuration. DNS may be briefly interrupted during changes.
 
-uci set updns.general.enabled='1'
-uci set updns.general.port='53'
-uci commit updns
+When applying the service fails, updns attempts to restore its dnsmasq/DHCP changes and boot enablement, while the applied updns configuration remains in place. After an interruption or power loss, check configuration and service status and restore them manually if necessary.
 
-/etc/init.d/dnsmasq restart
-/etc/init.d/updns restart
-```
+When using **dnsmasq Upstream** mode, we recommend configuring the following dnsmasq options yourself as needed:
 
-- Setting the dnsmasq DNS port to `0` disables its DNS service while retaining DHCP and other functionality.
-- updns listens on port `53` and receives client DNS queries directly. Ensure no other DNS service occupies that port.
-
-#### As the Upstream of dnsmasq
-
-dnsmasq forwards client DNS queries to updns.
-
-```sh
-uci -q delete dhcp.@dnsmasq[0].port
-uci -q delete dhcp.@dnsmasq[0].server
-uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#153'
-uci set dhcp.@dnsmasq[0].cachesize='0'
-uci set dhcp.@dnsmasq[0].noresolv='1'
-uci set dhcp.@dnsmasq[0].add_subnet='32,128'
-uci commit dhcp
-
-uci set updns.general.enabled='1'
-uci set updns.general.port='153'
-uci commit updns
-
-/etc/init.d/updns restart
-/etc/init.d/dnsmasq restart
-```
-
-- **Enabling the cache only in updns is recommended.** Set dnsmasq's cache size to `0` to disable it. This avoids splitting cache state between the two services and retaining old dnsmasq results after rule or upstream changes. With dnsmasq caching disabled, updns manages the cache for forwarded queries.
-- `uci set dhcp.@dnsmasq[0].add_subnet='32,128'` makes dnsmasq attach ECS information to forwarded queries, conveying the full client IPv4 or IPv6 address with a /32 or /128 prefix for updns logging. Decide whether to enable it according to your privacy needs. It does not change updns domain matching or upstream selection, and does not mean updns forwards client ECS to upstream servers.
+- Set `cachesize='0'` to disable the dnsmasq cache and avoid duplicate caching with updns.
+- Set `noresolv='1'` to prevent dnsmasq from using resolver-file upstreams, reducing queries that bypass updns. Other upstreams, domain-specific rules, or local answers may still handle requests without updns.
+- To record full client IPv4 or IPv6 addresses in updns logs, consider setting `addsubnet='32,128'` according to your privacy needs. This setting supplies information for updns logging; it does not mean updns forwards client ECS upstream. Sending ECS upstream depends on whether the user configures custom ECS in the rule.
 
 ## Troubleshooting
 
@@ -479,7 +456,7 @@ procd collects regular updns logs for `logread`. Per-query DNS logs also require
 
 Valid winning DNS responses, including upstream `SERVFAIL`/`REFUSED` and negative answers without SOA, do not generate query-failure warnings. With `log_query` enabled, regular query logs retain the actual RCODE. Only when no upstream produces a valid final response (timeout, question mismatch, referral, truncation, CNAME completion failure, etc.) do queries use rate-limited warn logs with per-upstream reasons. Network-not-ready failures use debug logs.
 
-Per-query logs use `QUERY [CLI]` or `QUERY [SRV]`, then domain, query type, matched rule, query path, and RCODE. Unmatched rules show `-`. Server queries append `@client-address` when available and `#network-prefix` for EDNS Client Subnet (ECS). Missing fields are omitted; CLI has no client/ECS placeholders. dnsmasq can supply ECS with `add_subnet`.
+Per-query logs use `QUERY [CLI]` or `QUERY [SRV]`, then domain, query type, matched rule, query path, and RCODE. Unmatched rules show `-`. Server queries append `@client-address` when available and `#network-prefix` for EDNS Client Subnet (ECS). Missing fields are omitted; CLI has no client/ECS placeholders. dnsmasq can supply ECS with `addsubnet`.
 
 ## Project Structure
 

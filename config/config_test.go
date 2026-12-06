@@ -295,6 +295,27 @@ config rule 'blocked_rule'
 	}
 }
 
+func TestLoadGeneralStateIgnoresUnrelatedInvalidOptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "updns")
+	content := "config updns 'general'\n option enabled '0'\n option port '53'\n option cache_size 'invalid'\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	enabled, port, err := LoadGeneralState(path)
+	if err != nil || enabled || port != 53 {
+		t.Fatalf("general state: %v %d %v", enabled, port, err)
+	}
+	if _, err := LoadFromUCI(path); err == nil {
+		t.Fatal("expected invalid full configuration")
+	}
+	if err := os.WriteFile(path, []byte("config updns 'general'\n option port '0'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadGeneralState(path); err == nil {
+		t.Fatal("accepted invalid port")
+	}
+}
+
 func TestLoadUCIUsesOnlyConfiguredUpstreams(t *testing.T) {
 	tests := []struct {
 		name      string

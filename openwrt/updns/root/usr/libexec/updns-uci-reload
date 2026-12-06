@@ -1,3 +1,6 @@
 #!/bin/sh
 
-exec /etc/init.d/updns reload
+if ! output=$(/usr/bin/updns -c /etc/config/updns -action integration-apply 2>&1); then
+	logger -t updns -p daemon.err "Failed to apply DNS integration: $output"
+	exit 1
+fi

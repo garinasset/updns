@@ -16,6 +16,7 @@ import (
 
 	"github.com/garinasset/updns/config"
 	"github.com/garinasset/updns/logging"
+	"github.com/garinasset/updns/openwrt/updns/integration"
 	"github.com/garinasset/updns/server"
 	"github.com/miekg/dns"
 	"github.com/rivo/uniseg"
@@ -58,6 +59,20 @@ func main() {
 		reloadService()
 	case "clear":
 		clearState()
+	case "integration-start-check":
+		if flag.NArg() != 0 {
+			fatalf("unexpected arguments for integration start check")
+		}
+		if err := integration.CheckStart(*configFile); err != nil {
+			fatalf("updns start check failed: %v", err)
+		}
+	case "integration-apply", "integration-upgrade":
+		if flag.NArg() != 0 {
+			fatalf("unexpected arguments for integration action")
+		}
+		if err := integration.Apply(*configFile, *action == "integration-upgrade"); err != nil {
+			fatalf("OpenWrt integration failed: %v", err)
+		}
 	case "query":
 		if *domain == "" {
 			fatalf("domain is required for query action")

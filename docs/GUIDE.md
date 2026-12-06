@@ -34,9 +34,9 @@
 
 - “默认上游”仅指随包配置文件中预先配置的上游，仅供快速设置使用, 可修改或删除，删除全部也不会自动补回。
 
-### 设置及端口
+### 设置与运行
 
-LuCI 界面中「设置及端口」选项卡, 用以配置 updns 的监听端口及相关设置。
+LuCI 界面中「设置与运行」选项卡用于配置运行模式及相关设置。
 
 #### 1.「启用」
 
@@ -60,17 +60,16 @@ LuCI 界面的「启用」开关, 用来启动或停止 updns 服务, 对应配�
   - 执行 `disable` 仅禁用开机启动，不立即停止进程，也不修改 `general.enabled`；
   - 执行 `start` 仅在 `general.enabled=1` 时启动服务进程；若进程已在运行，则不重复启动；
   - 执行 `restart` 等同于先 `stop`（停止进程并清理 nftables set）再 `start`；缓存随服务进程重启而重建。
-  - 执行 `reload`
-
-    - 在 `general.enabled=1` 时启用开机自启并走重启路径；
-    - 在 `general.enabled=0` 时走停止路径并禁用开机自启；
+  - 执行 `reload` 根据 `general.enabled` 应用配置：
+    - `1`：根据端口应用运行模式、协调 dnsmasq，启动 updns 并启用开机自启；
+    - `0`：停止 updns，安全清理记录的接管条目，并禁用开机自启；
   - 执行 `stop` 会停止服务进程，但不修改 `general.enabled` 或开机自启状态；退出后进程内的缓存不再存在，其内存由操作系统回收。随后清理当前配置所引用的 nftables set；
   - LuCI 保存并应用配置会触发 `reload`。
     - 服务自身与 ucitrack 使用同一个配置重载命令，由 procd 合并同一次配置变更的触发，避免重复重启；服务停止时仍可通过 ucitrack 应用启用配置。
 
-#### 2.「端口」
+#### 2.「运行模式」与「端口」
 
-LuCI 界面的「端口」文本框, 用以配置 updns 的接收 DNS 查询的 UDP 和 TCP 端口。默认端口为 `153`。
+运行模式由端口识别，不另存 UCI 模式字段。**本地 DNS 服务器**使用 53，**dnsmasq 的上游**使用 153，**自定义端口**可填写 1–65535 中除 53 和 153 以外的端口。端口始终显示，前两种模式不可编辑。默认端口为 153。
 
 #### 3.「使用本地解析文件」
 
@@ -333,14 +332,14 @@ config rule 'example_rule'
 
 ## LuCI 产品与前端参考
 
-页面入口为 **服务 → 道岔 DNS**，路由为 `/admin/services/updns`。当前页面分为运行状态、设置及端口、上游 DNS、域名列表、缓存、日志和规则等区域。
+页面入口为 **服务 → 道岔 DNS**，路由为 `/admin/services/updns`。当前页面分为运行状态、设置与运行、上游 DNS、域名列表、缓存、日志和规则等区域。
 
 ### 页面与配置模型
 
 | 页面区域   | UCI section / 字段                                                                                                                                | 产品行为                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| 运行状态   | 服务状态、缓存状态文件                                                                                                                            | 展示服务状态和缓存条目数，并定期刷新                                                                          |
-| 设置及端口 | `updns.general`：`enabled`、`port`、`use_local_resolv`、`local_resolv_file`、`query_strategy`                                         | 启停服务、监听端口、本地 resolver 和上游 DNS 选择策略                                                         |
+| 运行状态   | 服务状态、配置端口、缓存状态文件                                                                                                                  | 展示服务状态、配置的运行模式和已缓存条目，并定期刷新                                                          |
+| 设置与运行 | `updns.general`：`enabled`、`port`、`use_local_resolv`、`local_resolv_file`、`query_strategy`                                         | 启停服务、运行模式、本地 resolver 和上游 DNS 选择策略                                                         |
 | 上游 DNS   | `updns.upstream`：`name`、`address`、`protocol`、`timeout`                                                                              | 管理 UDP/TCP/DoT/DoH 上游；可拖动调整自定义上游顺序，本地 resolver 自动生成项固定在顶部且不可编辑、删除或拖动 |
 | 域名列表   | `updns.domainlist`：`name`、`file`，可选 `url`、`update_interval`                                                                          | 管理本地或 URL 列表，供规则引用                                                                               |
 | 缓存       | `updns.general`：`cache_enabled`、`cache_size`、`cache_rr`、`cache_prefetch`                                                              | 控制缓存、容量、查询类型和主动预取                                                                            |
@@ -364,7 +363,9 @@ config rule 'example_rule'
 | 后端默认 UCI 配置        | [`updns`](../openwrt/updns/root/etc/config/updns)                                                                               |
 | 包元数据和依赖           | [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile)、[`openwrt/updns/Makefile`](../openwrt/updns/Makefile) |
 
-页面从 UCI 读取和保存配置；本地 resolver 项会显示为自动生成的 `local-resolv-N` 上游。全局上游顺序用于无普通规则及兜底规则命中时的候选组顺序；规则显式选择的上游仍按规则自身列表排序，实际查询遵循所选策略。服务状态来自 rpcd `service.list`，缓存条目数来自 `/tmp/updns_cache_size`，nftables 集合由页面调用 `nft list sets` 获取，并根据集合类型分别筛选 IPv4 与 IPv6 集合。域名列表通过 rpcd 文件接口读写。
+页面从 UCI 读取和保存配置；本地 resolver 项会显示为自动生成的 `local-resolv-N` 上游。全局上游顺序用于无普通规则及兜底规则命中时的候选组顺序；规则显式选择的上游仍按规则自身列表排序，实际查询遵循所选策略。服务状态来自 rpcd `service.list`，运行模式由配置端口识别，服务停止时仍显示配置的模式；已缓存条目来自 `/tmp/updns_cache_size`。nftables 集合由页面调用 `nft list sets` 获取，并根据集合类型分别筛选 IPv4 与 IPv6 集合。域名列表通过 rpcd 文件接口读写。
+
+服务启用且进程暂未运行时，配置正在应用显示“应用中”；应用结束后进程仍未运行则显示“不可用”。
 
 自动生成上游与自定义上游使用一致的表格列和右侧拖动、编辑、删除控件；自动生成项的三个控件全部禁用，悬停提示其由系统自动生成。
 上游列表保留列标题，仅隐藏列说明行；编辑弹窗仍保留字段标题和帮助说明。列表上方仅显示本地 resolver 的自动加载信息或读取错误，不显示拖动排序说明。
@@ -425,53 +426,25 @@ apk add --allow-untrusted \
 
 仓库的 `artifacts/` 目录用于保存最新构建且通过测试的安装包；同一组件的新包验证通过后替换旧包。
 
-### 运行方式
+### 运行模式
 
-updns 支持两种运行模式：**独立运行** 或 **作为 dnsmasq 的上游**, 你可以按需选择。
+启用并应用配置时：
 
-- #### 独立运行
+- **本地 DNS 服务器**：updns 监听 53；dnsmasq 的 `port` 设为 `0`，并为适用的 DHCPv4 网络添加通告路由器 IPv4 地址的 Option 6。IPv6 RA/DHCPv6 的 DNS 通告需自行配置。
+- **dnsmasq 的上游**：updns 监听 153；dnsmasq 使用默认端口 53，以上游 `127.0.0.1#153` 和其他已配置的上游解析请求。
+- **自定义端口**：清理 updns 记录且仍可安全识别的条目；如果 dnsmasq 的 `port` 不是默认的 53，则删除该选项并重启 dnsmasq。
 
-  将 updns 作为本地 DNS 服务器，由客户端直接向 updns 发起 DNS 查询。
+updns 只记录自己新增的上游和 Option 6，用户已有的相同条目由用户管理。停用或切换模式时清理可安全识别的记录条目，已被修改或无法安全识别的条目会跳过；停用时 dnsmasq 保持当前端口。直接执行 `stop` 为临时停止，保留接管配置。升级时先清理记录的条目，已启用时再按当前模式应用。
 
+自动管理要求可识别的单个 dnsmasq 实例；本地模式还要求 DHCP 段具名、接口为可确定唯一 IPv4 的静态网络。多个 dnsmasq 实例、DHCP relay 或 DHCP 暂存与本次接管或其依赖项冲突时，只应用 updns 自身配置；无关的暂存保留，接管继续进行。端口冲突、冲突的 Option 6 或无法识别的配置会报错，可通过 `logread -e updns` 查看。LuCI 使用原生的保存并应用流程；配置应用后请检查后台服务状态。操作期间 DNS 可能短暂中断。
 
-  ```sh
-  uci set dhcp.@dnsmasq[0].port='0'
-  uci commit dhcp
+服务应用失败时会尝试恢复本次 dnsmasq/DHCP 修改及 updns 开机启用状态，updns 配置保持应用后的值。异常中断或断电后请检查配置和服务状态，必要时手动恢复。
 
-  uci set updns.general.enabled='1'
-  uci set updns.general.port='53'
-  uci commit updns
+选择 **dnsmasq 的上游** 模式时，建议根据需要自行配置以下 dnsmasq 选项：
 
-  /etc/init.d/dnsmasq restart
-  /etc/init.d/updns restart
-  ```
-
-  - 将 dnsmasq DNS 监听端口设为 0，即关闭其 DNS 解析服务，保留 DHCP 等其他功能；
-  - 配置 updns 服务监听 53 端口，直接接收客户端 DNS 查询。请确保没有其他 DNS 服务占用 53 端口。
-- #### 作为 dnsmasq 的上游
-
-  将 updns 作为 dnsmasq 的上游 DNS 时，由 dnsmasq 转发客户端的 DNS 查询到 updns。
-
-
-  ```sh
-  uci -q delete dhcp.@dnsmasq[0].port
-  uci -q delete dhcp.@dnsmasq[0].server
-  uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#153'
-  uci set dhcp.@dnsmasq[0].cachesize='0'
-  uci set dhcp.@dnsmasq[0].noresolv='1'
-  uci set dhcp.@dnsmasq[0].add_subnet='32,128'
-  uci commit dhcp
-
-  uci set updns.general.enabled='1'
-  uci set updns.general.port='153'
-  uci commit updns
-
-  /etc/init.d/updns restart
-  /etc/init.d/dnsmasq restart
-  ```
-
-  - 建议**只在 updns 中启用缓存**，将 dnsmasq 的缓存大小设置为 `0`（即关闭 dnsmasq 缓存）。这样可以避免 dnsmasq 与 updns 各自缓存带来的状态分散，以及规则或上游变更后旧结果仍留在 dnsmasq 缓存中的情况;禁用 dnsmasq 缓存后，转发到 updns 的查询由 updns 管理缓存。
-  - `uci set dhcp.@dnsmasq[0].add_subnet='32,128'` 配置 dnsmasq 在转发 DNS 查询时附带 ECS 信息，将客户端 IPv4、IPv6 地址分别以 /32、/128 的掩码传递给 updns，供其日志记录。该设置传递完整客户端地址，请按隐私需求决定是否启用；它不会改变 updns 的域名规则匹配或上游选择，也不表示 updns 会将客户端 ECS 转发给上游。
+- 建议设置 `cachesize='0'` 禁用 dnsmasq 缓存，避免与 updns 缓存重复。
+- 建议设置 `noresolv='1'`，避免 dnsmasq 使用解析文件中的上游，减少查询绕过 updns 的情况。但其他上游、域名专用规则或本地应答仍可能使请求不经过 updns。
+- 如需在 updns 日志中记录完整客户端 IPv4 或 IPv6 地址，建议按隐私需求设置 `addsubnet='32,128'`。此设置仅用于向 updns 提供日志信息，并不代表 updns 会向上游转发客户端 ECS；向上游发送 ECS 取决于用户是否在规则中自定义 ECS。
 
 ## 故障排查
 
@@ -485,7 +458,7 @@ updns 的常规日志由 procd 收集，可通过 `logread` 查看。DNS 查询�
 
 已胜出的有效 DNS 响应（包括上游返回的 `SERVFAIL`、`REFUSED` 等错误码及无 SOA 的否定响应）不作为查询失败告警，启用 `log_query` 时按实际 RCODE 记录常规逐条查询日志。仅当所有上游均未获得有效最终响应（超时、问题不匹配、referral、截断、CNAME 补查失败等）时，各查询类型按现有失败日志策略记录限频 warn，包含各上游的具体失败原因；网络未就绪的失败使用 debug 日志。
 
-逐条查询日志使用 `QUERY [CLI]` 或 `QUERY [SRV]` 标识来源，依次显示域名、查询类型、匹配规则、查询路径和 DNS 响应码；未匹配规则时显示 `-`。服务端查询有客户端地址时追加 `@客户端地址`，有 EDNS Client Subnet（ECS）时追加 `#网段`；缺失的字段直接省略，CLI 查询不显示客户端或 ECS 占位符。dnsmasq 可通过配置 `add_subnet` 提供 ECS。
+逐条查询日志使用 `QUERY [CLI]` 或 `QUERY [SRV]` 标识来源，依次显示域名、查询类型、匹配规则、查询路径和 DNS 响应码；未匹配规则时显示 `-`。服务端查询有客户端地址时追加 `@客户端地址`，有 EDNS Client Subnet（ECS）时追加 `#网段`；缺失的字段直接省略，CLI 查询不显示客户端或 ECS 占位符。dnsmasq 可通过配置 `addsubnet` 提供 ECS。
 
 ## 项目结构
 

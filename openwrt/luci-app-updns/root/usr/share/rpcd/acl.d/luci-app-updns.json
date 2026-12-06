@@ -7,6 +7,7 @@
 				"/tmp/resolv.conf.d/resolv.conf.auto": [ "read" ],
 				"/etc/updns/domainlists": [ "read" ],
 				"/etc/updns/domainlists/*": [ "read" ],
+				"/usr/bin/flock -n /var/lock/updns-integration.lock /bin/true": [ "exec" ],
 				"/usr/sbin/nft list sets": [ "exec" ],
 				"/usr/libexec/updns-domainlists status": [ "exec" ]
 			},

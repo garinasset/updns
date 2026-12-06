@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=updns
 PKG_VERSION:=1.26.12
-PKG_RELEASE:=2
+PKG_RELEASE:=8
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=file://$(TOPDIR)/dl
@@ -32,7 +32,7 @@ define Package/updns
   SUBMENU:=DNS
   TITLE:=updns upstream DNS server
   URL:=https://github.com/garinasset/updns
-  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +nftables
+  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +nftables +rpcd +ubus +uci
 endef
 
 # 描述 - 软件包
@@ -52,21 +52,8 @@ define Package/updns/postinst
 if [ -n "$${IPKG_INSTROOT}" ]; then
 	/bin/sh "$${IPKG_INSTROOT}/etc/rc.common" "$${IPKG_INSTROOT}/etc/init.d/updns" disable || exit 1
 else
-	enabled="$$(uci -q get updns.general.enabled 2>/dev/null)" || enabled=0
-	case "$$enabled" in
-		1)
-			/etc/init.d/updns enable || exit 1
-			/etc/init.d/updns restart || exit 1
-			;;
-		0|"")
-			/etc/init.d/updns disable || exit 1
-			/etc/init.d/updns stop || exit 1
-			;;
-		*)
-			echo "Invalid updns.general.enabled value: $$enabled" >&2
-			exit 1
-			;;
-	esac
+	/etc/init.d/ucitrack restart || exit 1
+	/usr/bin/updns -c /etc/config/updns -action integration-upgrade || exit 1
 fi
 exit 0
 endef
@@ -97,6 +84,8 @@ define Package/updns/install
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./root/etc/config/updns $(1)/etc/config/updns
 	$(INSTALL_DIR) $(1)/etc/updns/domainlists
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) ./root/lib/upgrade/keep.d/updns $(1)/lib/upgrade/keep.d/updns
 endef
 
 $(eval $(call GoBinPackage,updns))

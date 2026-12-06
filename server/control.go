@@ -77,13 +77,22 @@ func RunningServiceStatus(all bool) (*ServiceStatus, error) {
 	return readServiceStatus(controlSocketPath, all)
 }
 
+// RunningServiceStatusWithin bounds the wait for the control socket response.
+func RunningServiceStatusWithin(all bool, timeout time.Duration) (*ServiceStatus, error) {
+	return readServiceStatusWithin(controlSocketPath, all, timeout)
+}
+
 func readServiceStatus(path string, all bool) (*ServiceStatus, error) {
+	return readServiceStatusWithin(path, all, 30*time.Second)
+}
+
+func readServiceStatusWithin(path string, all bool, timeout time.Duration) (*ServiceStatus, error) {
 	conn, err := net.DialTimeout("unix", path, 300*time.Millisecond)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, fmt.Errorf("set status deadline: %w", err)
 	}
 	if err := json.NewEncoder(conn).Encode(controlRequest{Status: true, All: all}); err != nil {
