@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -139,6 +142,188 @@ func TestNonRecursiveDoesNotWaitForRecursiveFlight(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNonRecursiveConcurrentQueriesShareOnlyInflightResult(t *testing.T) {
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		response := new(dns.Msg)
+		response.SetReply(query)
+		response.Ns = []dns.RR{&dns.NS{Hdr: dns.RR_Header{Name: "example.", Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: 60}, Ns: "ns.example."}}
+		response.Extra = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: "ns.example.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.IPv4(192, 0, 2, 53)}}
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream response: %v", err)
+		}
+	})
+	const count = 24
+	results := make(chan *QueryResult, count)
+	errors := make(chan error, count)
+	start := make(chan struct{})
+	var launched sync.WaitGroup
+	launched.Add(count)
+	for i := 0; i < count; i++ {
+		go func() {
+			launched.Done()
+			<-start
+			result, err := srv.queryNonRecursive("shared.example.", dns.TypeA, "")
+			results <- result
+			errors <- err
+		}()
+	}
+	launched.Wait()
+	close(start)
+	<-started
+	time.Sleep(100 * time.Millisecond)
+	releaseOnce.Do(func() { close(release) })
+	var first *QueryResult
+	for i := 0; i < count; i++ {
+		result, err := <-results, <-errors
+		if err != nil || result == nil || result.CacheHit || len(result.Authority) != 1 || len(result.Additional) != 1 {
+			t.Fatalf("result=%v error=%v", result, err)
+		}
+		if first == nil {
+			first = result
+		} else if first.Authority[0] == result.Authority[0] || first.Additional[0] == result.Additional[0] {
+			t.Fatal("waiters shared mutable DNS records")
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("concurrent upstream calls = %d, want 1", got)
+	}
+	if srv.GetCacheSize() != 0 {
+		t.Fatal("nonrecursive response entered the cache")
+	}
+	if _, err := srv.queryNonRecursive("shared.example.", dns.TypeA, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("completed response was reused: calls=%d", got)
+	}
+}
+
+func TestNonRecursiveFlightSeparatesUpstreamRevisions(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		close(started)
+		<-release
+		writeFlightAnswer(t, w, query)
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.queryNonRecursive("revision.example.", dns.TypeA, "")
+		done <- err
+	}()
+	<-started
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	upstream := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
+		writeFlightAnswer(t, w, query)
+	}), NotifyStartedFunc: func() { close(ready) }}
+	go func() { _ = upstream.ActivateAndServe() }()
+	<-ready
+	defer upstream.Shutdown()
+	if err := srv.RegisterUpstream(&config.UpstreamDNS{Name: "test", Protocol: "udp", Address: pc.LocalAddr().String(), Timeout: 2}); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := srv.queryNonRecursive("revision.example.", dns.TypeA, "")
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("new upstream joined an outdated flight")
+	}
+	once.Do(func() { close(release) })
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNonRecursiveFlightSeparatesQuestionTypes(t *testing.T) {
+	started := make(chan uint16, 2)
+	release := make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		started <- query.Question[0].Qtype
+		<-release
+		response := new(dns.Msg)
+		response.SetReply(query)
+		_ = w.WriteMsg(response)
+	})
+	done := make(chan error, 2)
+	for _, queryType := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		go func(queryType uint16) {
+			_, err := srv.queryNonRecursive("types.example.", queryType, "")
+			done <- err
+		}(queryType)
+	}
+	types := make(map[uint16]bool)
+	for i := 0; i < 2; i++ {
+		select {
+		case qtype := <-started:
+			types[qtype] = true
+		case <-time.After(time.Second):
+			t.Fatal("different query types did not reach the upstream separately")
+		}
+	}
+	if !types[dns.TypeA] || !types[dns.TypeAAAA] {
+		t.Fatalf("unexpected upstream query types: %v", types)
+	}
+	once.Do(func() { close(release) })
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestNonRecursiveFlightStopsOnServiceCancellation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	srv := newFlightTestServer(t, func(dns.ResponseWriter, *dns.Msg) {
+		close(started)
+		<-release
+	})
+	done := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			_, err := srv.queryNonRecursive("cancel.example.", dns.TypeA, "")
+			done <- err
+		}()
+	}
+	<-started
+	srv.cancel()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want context cancellation", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("canceled query did not exit")
+		}
 	}
 }
 

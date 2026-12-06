@@ -165,6 +165,18 @@ func TestMatchMultipleListsOR(t *testing.T) {
 	}
 }
 
+func TestMatchMultipleListsORNormalization(t *testing.T) {
+	m := NewMatcher()
+	m.domainLists["one"] = testIndex("example.com")
+	for _, domain := range []string{"EXAMPLE.COM", "WWW.Example.Com.", "example.com..", "missing.example"} {
+		lists := []string{"missing-list", "one"}
+		want := m.Match(domain, lists[0]) || m.Match(domain, lists[1])
+		if got := m.MatchMultipleListsOR(domain, lists); got != want {
+			t.Errorf("%q: got %v, want %v", domain, got, want)
+		}
+	}
+}
+
 func TestMatchMultipleListsAND(t *testing.T) {
 	m := NewMatcher()
 

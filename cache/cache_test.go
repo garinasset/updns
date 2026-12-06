@@ -211,6 +211,31 @@ func TestCacheReturnsDecrementedTTLWithoutMutatingStoredRecord(t *testing.T) {
 	}
 }
 
+func TestCacheHitSnapshotSurvivesReplacementAndClear(t *testing.T) {
+	c := NewCache(1)
+	entry := &CacheEntry{
+		TTL: 60, Route: "r:first", CreatedAt: time.Now().Add(-time.Second),
+		ExpireTime: time.Now().Add(time.Minute),
+		Answers: []dns.RR{&dns.A{
+			Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+			A:   []byte{192, 0, 2, 1},
+		}},
+	}
+	c.Set("key", entry)
+	hit, ok := c.GetForRouteSnapshot("key", "r:first")
+	if !ok {
+		t.Fatal("expected cache hit")
+	}
+	c.Set("key", &CacheEntry{TTL: 60, Route: "r:second", ExpireTime: time.Now().Add(time.Minute)})
+	c.Clear()
+	first, second := hit.Copy(), hit.Copy()
+	first.Answers[0].(*dns.A).A[0] = 203
+	first.Answers[0].Header().Ttl = 1
+	if got := second.Answers[0].(*dns.A); got.A[0] != 192 || got.Hdr.Ttl < 58 {
+		t.Fatalf("snapshot copies are not independent: %v", got)
+	}
+}
+
 func TestRefreshPreservesHitsReceivedAfterScan(t *testing.T) {
 	c := NewCache(4)
 	defer c.Stop()

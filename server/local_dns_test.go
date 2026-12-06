@@ -219,11 +219,68 @@ func TestUnreadableLocalDataFallsBackToUpstream(t *testing.T) {
 	if err := os.Remove(hosts); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.Mkdir(hosts, 0700); err != nil {
 		t.Fatal(err)
 	}
 	result, err := srv.Query("desktop.lan.", dns.TypeA)
 	if err != nil || result == nil || result.LocalAnswer || calls.Load() != 1 {
 		t.Fatalf("unreadable local data blocked upstream resolution: %#v %v", result, err)
+	}
+}
+
+func TestLocalManySourcesReload(t *testing.T) {
+	dir := t.TempDir()
+	local := newLocalDNS(filepath.Join(dir, "missing-config"))
+	local.configured = true
+	local.settings.HostsDirs = []string{dir}
+	for i := 0; i < 10; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("host-%02d", i))
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("192.0.2.%d host%d\n", i+1, i)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if response, _, err := local.lookup("host9.", dns.TypeA); err != nil || response == nil {
+		t.Fatalf("initial lookup: response=%v error=%v", response, err)
+	}
+	if _, _, err := local.lookup("host9.", dns.TypeA); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "host-09")
+	if err := os.WriteFile(path, []byte("192.0.2.123 host9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	response, _, err := local.lookup("host9.", dns.TypeA)
+	if err != nil || response == nil || !strings.Contains(response.Answer[0].String(), "192.0.2.123") {
+		t.Fatalf("updated lookup: response=%v error=%v", response, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if response, _, err := local.lookup("host9.", dns.TypeA); err != nil || response != nil {
+		t.Fatalf("deleted lookup: response=%v error=%v", response, err)
+	}
+}
+
+func BenchmarkLocalDNSUnchanged(b *testing.B) {
+	dir := b.TempDir()
+	hosts, leases := filepath.Join(dir, "hosts"), filepath.Join(dir, "leases")
+	for path, data := range map[string]string{hosts: "192.0.2.1 local.test\n", leases: ""} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	local := newLocalDNS(filepath.Join(dir, "missing-config"))
+	local.configured = true
+	local.settings = config.LocalDNSConfig{HostsFiles: []string{hosts}, LeaseFile: leases}
+	if _, _, err := local.lookup("absent.example.", dns.TypeA); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, err := local.lookup("absent.example.", dns.TypeA); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,37 +24,38 @@ import (
 
 // Server represents the DNS server
 type Server struct {
-	cfg               *config.Config
-	upstreamMu        sync.RWMutex
-	resolver          *resolver.Resolver
-	cache             *cache.Cache
-	cacheTypes        map[uint16]struct{}
-	matcher           *rules.Matcher
-	nftMgr            nftSetManager
-	lookupIPs         func(context.Context, string) ([]net.IP, error)
-	udpServer         *dns.Server
-	tcpServer         *dns.Server
-	controlListener   net.Listener
-	controlSocketPath string
-	stopChan          chan struct{}
-	ctx               context.Context
-	cancel            context.CancelFunc
-	preloadWG         sync.WaitGroup
-	queryMu           sync.Mutex
-	queryWG           sync.WaitGroup
-	flights           map[string]*queryFlight
-	preloading        int
-	nftRefreshNow     chan struct{}
-	logQuery          bool
-	started           bool
-	warnLimit         *warnLimiter
-	bindings          *serviceBindings
-	local             *localDNS
-	listUpdateMu      sync.Mutex
-	listStatusMu      sync.RWMutex
-	listStatuses      map[string]DomainListStatus
-	listUpdateWG      sync.WaitGroup
-	listStartMu       sync.Mutex
+	cfg                 *config.Config
+	upstreamMu          sync.RWMutex
+	resolver            *resolver.Resolver
+	cache               *cache.Cache
+	cacheTypes          map[uint16]struct{}
+	matcher             *rules.Matcher
+	nftMgr              nftSetManager
+	lookupIPs           func(context.Context, string) ([]net.IP, error)
+	udpServer           *dns.Server
+	tcpServer           *dns.Server
+	controlListener     net.Listener
+	controlSocketPath   string
+	stopChan            chan struct{}
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	preloadWG           sync.WaitGroup
+	queryMu             sync.Mutex
+	queryWG             sync.WaitGroup
+	flights             map[string]*queryFlight
+	nonrecursiveFlights map[nonrecursiveKey]*nonrecursiveFlight
+	preloading          int
+	nftRefreshNow       chan struct{}
+	logQuery            bool
+	started             bool
+	warnLimit           *warnLimiter
+	bindings            *serviceBindings
+	local               *localDNS
+	listUpdateMu        sync.Mutex
+	listStatusMu        sync.RWMutex
+	listStatuses        map[string]DomainListStatus
+	listUpdateWG        sync.WaitGroup
+	listStartMu         sync.Mutex
 }
 
 const cacheStatusPath = "/tmp/updns_cache_size"
@@ -492,7 +494,7 @@ func (s *Server) queryFromWithMembership(domain string, queryType uint16, client
 }
 
 func (s *Server) queryRouted(domain string, queryType uint16, client string, own *config.Rule, membership bool) (*QueryResult, error) {
-	cacheKey := fmt.Sprintf("%s:%d", domain, queryType)
+	cacheKey := cacheKeyFor(domain, queryType)
 	_, cacheableType := s.cacheTypes[queryType]
 	s.queryMu.Lock()
 	if err := s.ctx.Err(); err != nil {
@@ -504,8 +506,9 @@ func (s *Server) queryRouted(domain string, queryType uint16, client string, own
 	if s.cache != nil && cacheableType {
 		// An entry resolved under different routing (a service binding was
 		// added or expired) is a miss, so its addresses reach the current sets.
-		if entry, found := s.cache.GetForRoute(cacheKey, route.signature); found {
+		if hit, found := s.cache.GetForRouteSnapshot(cacheKey, route.signature); found {
 			s.queryMu.Unlock()
+			entry := hit.Copy()
 			result := s.metadataFor(domain, queryType, route)
 			result.CacheHit = true
 			result.Records = entry.Answers
@@ -589,7 +592,7 @@ func (s *Server) preloadCacheEntries() {
 	}
 	entries, epoch := s.cache.TakePreloads(limit - s.preloading)
 	for _, entry := range entries {
-		key := fmt.Sprintf("%s:%d", entry.Query, entry.QueryType)
+		key := cacheKeyFor(entry.Query, entry.QueryType)
 		own := s.findMatchingRule(entry.Query)
 		route := s.routeForRule(entry.Query, own)
 		if route.rule != nil && isLocalAnswerAction(route.rule.Action) {
@@ -631,11 +634,16 @@ func (s *Server) metadataFor(domain string, queryType uint16, route queryRoute) 
 func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 	m := new(dns.Msg)
 	m.SetReply(r)
-	m.RecursionAvailable = len(s.upstreamsSnapshot()) > 0
+	s.upstreamMu.RLock()
+	m.RecursionAvailable = len(s.cfg.UpstreamDNS) > 0
+	s.upstreamMu.RUnlock()
 	m.Compress = false
 
 	client := clientAddr(w.RemoteAddr())
-	ecs := clientSubnet(r)
+	ecs := ""
+	if s.logQuery {
+		ecs = clientSubnet(r)
+	}
 	for _, q := range r.Question {
 		domain := q.Name
 		queryType := q.Qtype
@@ -691,14 +699,12 @@ func (s *Server) queryNonRecursive(domain string, queryType uint16, client strin
 		if route.rule != nil {
 			names, ecs = route.rule.Upstreams, route.rule.ECS
 		} else {
-			for _, upstream := range s.upstreamsSnapshot() {
-				names = append(names, upstream.Name)
-			}
+			names = s.upstreamNamesSnapshot()
 		}
 		if len(names) == 0 {
 			return nil, errNoUpstream
 		}
-		response, upstream, err := s.resolver.ResolveNonRecursive(s.ctx, domain, queryType, names, s.cfg.QueryStrategy, ecs)
+		response, upstream, err := s.resolveNonRecursiveShared(domain, queryType, route.signature, names, ecs)
 		if err != nil {
 			s.logResolveFailure(domain, dns.Type(queryType).String(), failureRule(s.metadataFor(domain, queryType, route)), client, err)
 			return nil, err
@@ -715,6 +721,8 @@ func (s *Server) queryNonRecursive(domain string, queryType uint16, client strin
 		s.processResponseWithNFT(result, queryType, response, func(rr dns.RR) bool {
 			return positive && strings.EqualFold(rr.Header().Name, terminal) && rr.Header().Class == dns.ClassINET
 		})
+		// The shared upstream response must remain immutable for other waiters.
+		result.Authority = copyRecords(response.Ns)
 		for _, rr := range response.Extra {
 			if _, isOPT := rr.(*dns.OPT); !isOPT {
 				result.Additional = append(result.Additional, dns.Copy(rr))
@@ -925,16 +933,10 @@ func (s *Server) resolveQueryForRouteGuarded(ctx context.Context, domain string,
 	var ecs *netip.Prefix
 	if matchedRule == nil {
 		// Use default upstreams
-		defaults := s.upstreamsSnapshot()
-		if len(defaults) == 0 {
+		upstreamNames = s.upstreamNamesSnapshot()
+		if len(upstreamNames) == 0 {
 			return nil, errNoUpstream
 		}
-
-		upstreamNames = make([]string, len(defaults))
-		for i, upstream := range defaults {
-			upstreamNames[i] = upstream.Name
-		}
-
 	} else {
 		upstreamNames = matchedRule.Upstreams
 		ecs = matchedRule.ECS
@@ -991,18 +993,20 @@ func (s *Server) processResponseWithNFT(result *QueryResult, queryType uint16, r
 		case *dns.A:
 			if allowIPv4 && (queryType == dns.TypeA || queryType == dns.TypeANY) {
 				result.Records = append(result.Records, dns.Copy(rr))
-				if nftEligible(rr) {
-					ipv4s = append(ipv4s, record.A.String())
+				address := record.A.String()
+				if len(result.IPv4NFTSets) > 0 && nftEligible(rr) {
+					ipv4s = append(ipv4s, address)
 				}
-				result.Answers = append(result.Answers, record.A.String())
+				result.Answers = append(result.Answers, address)
 			}
 		case *dns.AAAA:
 			if allowIPv6 && (queryType == dns.TypeAAAA || queryType == dns.TypeANY) {
 				result.Records = append(result.Records, dns.Copy(rr))
-				if nftEligible(rr) {
-					ipv6s = append(ipv6s, record.AAAA.String())
+				address := record.AAAA.String()
+				if len(result.IPv6NFTSets) > 0 && nftEligible(rr) {
+					ipv6s = append(ipv6s, address)
 				}
-				result.Answers = append(result.Answers, record.AAAA.String())
+				result.Answers = append(result.Answers, address)
 			}
 		case *dns.HTTPS, *dns.SVCB:
 			filtered, hint4, hint6 := filterServiceHints(rr, allowIPv4, allowIPv6)
@@ -1123,6 +1127,7 @@ func (s *Server) allIPsInSet(setName string, addresses []string) bool {
 
 // findMatchingRule finds the first matching rule for a domain
 func (s *Server) findMatchingRule(domain string) *config.Rule {
+	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSuffix(domain, ".")), ".")
 	var fallback *config.Rule
 	for _, rule := range s.cfg.Rules {
 		if rule.IgnoreDomainMatch {
@@ -1130,7 +1135,7 @@ func (s *Server) findMatchingRule(domain string) *config.Rule {
 			fallback = &matched
 			continue
 		}
-		if s.matcher.MatchMultipleListsOR(domain, rule.DomainLists) {
+		if s.matcher.MatchNormalizedListsOR(domain, rule.DomainLists) {
 			matched := rule
 			return &matched
 		}
@@ -1216,6 +1221,10 @@ func (s *Server) GetCacheSize() int {
 	return 0
 }
 
+func cacheKeyFor(domain string, queryType uint16) string {
+	return domain + ":" + strconv.FormatUint(uint64(queryType), 10)
+}
+
 func (s *Server) publishCacheSize() {
 	if err := os.WriteFile(cacheStatusPath, fmt.Appendf(nil, "%d\n", s.GetCacheSize()), 0644); err != nil {
 		logging.Warnf("failed to publish cache size: %v", err)
@@ -1226,6 +1235,19 @@ func (s *Server) upstreamsSnapshot() []config.UpstreamDNS {
 	s.upstreamMu.RLock()
 	defer s.upstreamMu.RUnlock()
 	return append([]config.UpstreamDNS(nil), s.cfg.UpstreamDNS...)
+}
+
+func (s *Server) upstreamNamesSnapshot() []string {
+	s.upstreamMu.RLock()
+	defer s.upstreamMu.RUnlock()
+	if len(s.cfg.UpstreamDNS) == 0 {
+		return nil
+	}
+	names := make([]string, len(s.cfg.UpstreamDNS))
+	for i := range s.cfg.UpstreamDNS {
+		names[i] = s.cfg.UpstreamDNS[i].Name
+	}
+	return names
 }
 
 func (s *Server) watchLocalResolversLoop(interval time.Duration) {

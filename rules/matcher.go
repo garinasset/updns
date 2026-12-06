@@ -141,21 +141,30 @@ func (m *Matcher) ClearAllDomainLists() {
 //   - "*example.com" matches any domain ending in "example.com", including
 //     "example.com", "www.example.com" and "superexample.com"
 func (m *Matcher) Match(domain, listName string) bool {
+	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSuffix(domain, ".")), ".")
+	return m.matchNormalized(domain, listName)
+}
+
+func (m *Matcher) matchNormalized(domain, listName string) bool {
 	m.mu.RLock()
 	index, exists := m.domainLists[listName]
 	m.mu.RUnlock()
 	if !exists {
 		return false
 	}
-
-	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
-	return index.match(strings.TrimSuffix(domain, "."))
+	return index.match(domain)
 }
 
 // MatchMultipleListsOR checks if domain matches any of the given lists (OR logic)
 func (m *Matcher) MatchMultipleListsOR(domain string, listNames []string) bool {
+	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSuffix(domain, ".")), ".")
+	return m.MatchNormalizedListsOR(domain, listNames)
+}
+
+// MatchNormalizedListsOR matches a lowercase domain without its trailing DNS dot.
+func (m *Matcher) MatchNormalizedListsOR(domain string, listNames []string) bool {
 	for _, listName := range listNames {
-		if m.Match(domain, listName) {
+		if m.matchNormalized(domain, listName) {
 			return true
 		}
 	}

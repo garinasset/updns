@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/config"
 	"github.com/garinasset/updns/rules"
 	"github.com/miekg/dns"
@@ -122,6 +124,7 @@ func BenchmarkDynamicBindingUpdate(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
+
 			defer srv.Stop()
 			list, err := rules.PrepareDomainList(strings.NewReader(strings.Repeat("root.test\n", count+1)), false)
 			if err != nil {
@@ -148,5 +151,88 @@ func BenchmarkDynamicBindingUpdate(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkServiceStatus(b *testing.B) {
+	for _, all := range []bool{false, true} {
+		b.Run(fmt.Sprintf("all=%t", all), func(b *testing.B) {
+			cfg := config.DefaultConfig()
+			srv, err := NewServer(cfg)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer srv.Stop()
+			for i := 0; i < cfg.CacheSize; i++ {
+				name := fmt.Sprintf("%04d.example.", i)
+				srv.cache.Set(name, &cache.CacheEntry{
+					Query: name, QueryType: dns.TypeA, TTL: 3600,
+					ExpireTime: time.Now().Add(time.Hour), HitCount: i % 23,
+				})
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				srv.status(all)
+			}
+		})
+	}
+}
+
+func BenchmarkQueryCachedParallel(b *testing.B) {
+	for _, records := range []int{1, 16} {
+		b.Run(fmt.Sprint(records), func(b *testing.B) {
+			cfg := config.DefaultConfig()
+			srv, err := NewServer(cfg)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer srv.Stop()
+			srv.local = nil
+			entry := &cache.CacheEntry{
+				Query: "example.test.", QueryType: dns.TypeA, TTL: 3600,
+				CreatedAt: time.Now(), ExpireTime: time.Now().Add(time.Hour),
+			}
+			for i := 0; i < records; i++ {
+				entry.Answers = append(entry.Answers, &dns.A{
+					Hdr: dns.RR_Header{Name: entry.Query, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 3600},
+					A:   net.IPv4(192, 0, 2, byte(i)),
+				})
+			}
+			srv.cache.Set("example.test.:1", entry)
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					if _, err := srv.Query("example.test.", dns.TypeA); err != nil {
+						b.Error(err)
+					}
+				}
+
+			})
+		})
+	}
+}
+
+func BenchmarkProcessResponse(b *testing.B) {
+	cfg := config.DefaultConfig()
+	srv, err := NewServer(cfg)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer srv.Stop()
+	msg := &dns.Msg{}
+	for i := 0; i < 16; i++ {
+		msg.Answer = append(msg.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: "example.test.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+			A:   net.IPv4(192, 0, 2, byte(i)),
+		})
+	}
+	route := queryRoute{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		result := srv.metadataFor("example.test.", dns.TypeA, route)
+		srv.processResponse(result, dns.TypeA, msg)
 	}
 }

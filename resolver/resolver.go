@@ -51,13 +51,14 @@ type upstreamHealth struct {
 
 // Resolver handles DNS resolution with support for multiple upstream protocols
 type Resolver struct {
-	mu         sync.RWMutex
-	upstreams  map[string]*config.UpstreamDNS
-	timeout    time.Duration
-	httpClient *http.Client
-	sockets    socketCounters
+	mu               sync.RWMutex
+	upstreams        map[string]*config.UpstreamDNS
+	upstreamRevision uint64
+	timeout          time.Duration
+	httpClient       *http.Client
+	sockets          socketCounters
 
-	healthMu       sync.Mutex
+	healthMu       sync.RWMutex
 	down           map[string]*upstreamHealth
 	now            func() time.Time
 	pause          time.Duration
@@ -96,6 +97,7 @@ func (r *Resolver) RegisterUpstream(upstream *config.UpstreamDNS) error {
 	}
 	r.mu.Lock()
 	r.upstreams[upstream.Name] = upstream
+	r.upstreamRevision++
 	r.ClearSelection()
 	r.mu.Unlock()
 	return nil
@@ -124,7 +126,15 @@ func (r *Resolver) ReplaceUpstreamsWithPrefix(prefix string, upstreams []*config
 		}
 		r.upstreams[upstream.Name] = upstream
 	}
+	r.upstreamRevision++
 	r.ClearSelection()
+}
+
+// UpstreamRevision changes when registered upstreams are replaced.
+func (r *Resolver) UpstreamRevision() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.upstreamRevision
 }
 
 // Resolve performs DNS resolution against a specific upstream
@@ -154,9 +164,15 @@ func (r *Resolver) resolve(ctx context.Context, domain string, queryType uint16,
 // allow reports whether a query may be sent. While an upstream is paused only
 // one probe per pause window is let through.
 func (r *Resolver) allow(name string) bool {
+	r.healthMu.RLock()
+	h := r.down[name]
+	r.healthMu.RUnlock()
+	if h == nil {
+		return true
+	}
 	r.healthMu.Lock()
 	defer r.healthMu.Unlock()
-	h := r.down[name]
+	h = r.down[name]
 	if h == nil {
 		return true
 	}
@@ -186,8 +202,14 @@ func (r *Resolver) record(ctx context.Context, name string, err error) {
 	if err != nil && ctx.Err() != nil {
 		return
 	}
-	r.healthMu.Lock()
+	r.healthMu.RLock()
 	_, wasDown := r.down[name]
+	r.healthMu.RUnlock()
+	if !wasDown {
+		return
+	}
+	r.healthMu.Lock()
+	_, wasDown = r.down[name]
 	delete(r.down, name)
 	r.healthMu.Unlock()
 	if wasDown {

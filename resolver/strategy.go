@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,10 +20,22 @@ type selection struct {
 	revision  uint64
 }
 
-func selectionKey(names []string) string {
-	var key strings.Builder
+// UpstreamGroupKey identifies an ordered list of upstream names without ambiguity.
+func UpstreamGroupKey(names []string) string {
+	size := 0
 	for _, name := range names {
-		fmt.Fprintf(&key, "%d:%s", len(name), name)
+		size += len(name) + 2
+		for n := len(name); n >= 10; n /= 10 {
+			size++
+		}
+	}
+	var key strings.Builder
+	key.Grow(size)
+	var length [20]byte
+	for _, name := range names {
+		key.Write(strconv.AppendInt(length[:0], int64(len(name)), 10))
+		key.WriteByte(':')
+		key.WriteString(name)
 	}
 	return key.String()
 }
@@ -104,7 +117,7 @@ func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType 
 	if len(names) == 1 {
 		return r.resolveMultiple(ctx, domain, queryType, names, ecs, recursive)
 	}
-	key := selectionKey(names)
+	key := UpstreamGroupKey(names)
 	if !recursive {
 		key = "nonrecursive:" + key
 	}

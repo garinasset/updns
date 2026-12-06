@@ -41,7 +41,7 @@ func TestOptimalReusesWinnerWithoutPeriodicReevaluation(t *testing.T) {
 	}
 	query()
 	r.selectionMu.Lock()
-	state := r.selections[selectionKey(names)]
+	state := r.selections[UpstreamGroupKey(names)]
 	// Use a generous baseline so OS scheduling jitter cannot trigger a race.
 	state.latency = 200 * time.Millisecond
 	r.selectionMu.Unlock()

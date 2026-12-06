@@ -522,6 +522,9 @@ func TestControlStatusReportsCacheRankingWithoutHits(t *testing.T) {
 	if err != nil || len(all.Ranking) != 12 || all.Ranking[0].HitCount != 5 {
 		t.Fatalf("all status = %#v, error = %v", all, err)
 	}
+	if !slices.Equal(status.Ranking, all.Ranking[:10]) {
+		t.Fatalf("top ranking differs from complete ranking: %#v vs %#v", status.Ranking, all.Ranking[:10])
+	}
 	if entry, _ := srv.cache.Snapshot("10.example."); entry.HitCount != 5 {
 		t.Fatalf("status changed hit count: %d", entry.HitCount)
 	}
@@ -538,6 +541,35 @@ func TestStatusWithCacheDisabled(t *testing.T) {
 	status := srv.status(false)
 	if status.CacheEnabled || status.CachePrefetch || status.Entries != 0 || len(status.Ranking) != 0 {
 		t.Fatalf("unexpected disabled-cache status: %#v", status)
+	}
+}
+
+func TestStatusTopRankingMatchesFullRankingWithTypeTies(t *testing.T) {
+	srv, err := NewServer(config.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	for i := 0; i < 80; i++ {
+		queryType := []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeHTTPS, 65400}[i%4]
+		srv.cache.Set(fmt.Sprint(i), &cache.CacheEntry{
+			Query: fmt.Sprintf("%02d.example.", i/4), QueryType: queryType,
+			TTL: 300, ExpireTime: time.Now().Add(time.Minute), HitCount: i % 7,
+		})
+	}
+	full, top := srv.status(true), srv.status(false)
+	if full.Entries != 80 || top.Entries != 80 || len(top.Ranking) != 10 ||
+		!slices.Equal(top.Ranking, full.Ranking[:10]) {
+		t.Fatalf("top ranking = %#v; complete ranking = %#v", top.Ranking, full.Ranking)
+	}
+}
+
+func TestCacheKeyForPreservesDecimalQueryType(t *testing.T) {
+	for _, queryType := range []uint16{0, dns.TypeA, dns.TypeHTTPS, 255, 256, 65535} {
+		want := fmt.Sprintf("%s:%d", "example.", queryType)
+		if got := cacheKeyFor("example.", queryType); got != want {
+			t.Errorf("cache key = %q, want %q", got, want)
+		}
 	}
 }
 

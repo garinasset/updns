@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -125,21 +125,41 @@ func (s *Server) status(all bool) *ServiceStatus {
 	}
 	entries := s.cache.StatusEntries()
 	status.Entries = len(entries)
-	sort.Slice(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
-		if a.HitCount != b.HitCount {
-			return a.HitCount > b.HitCount
-		}
-		if a.Domain != b.Domain {
-			return a.Domain < b.Domain
-		}
-		return dns.Type(a.QueryType).String() < dns.Type(b.QueryType).String()
-	})
 	if !all && len(entries) > 10 {
-		entries = entries[:10]
+		top := make([]cache.EntryStatus, 0, 10)
+		for _, entry := range entries {
+			if len(top) == 10 && compareCacheStatus(entry, top[9]) >= 0 {
+				continue
+			}
+			i := 0
+			for i < len(top) && compareCacheStatus(top[i], entry) <= 0 {
+				i++
+			}
+			if len(top) < 10 {
+				top = append(top, cache.EntryStatus{})
+			}
+			copy(top[i+1:], top[i:])
+			top[i] = entry
+		}
+		entries = top
+	} else {
+		slices.SortFunc(entries, compareCacheStatus)
 	}
 	status.Ranking = entries
 	return status
+}
+
+func compareCacheStatus(a, b cache.EntryStatus) int {
+	if a.HitCount > b.HitCount {
+		return -1
+	}
+	if a.HitCount < b.HitCount {
+		return 1
+	}
+	if order := strings.Compare(a.Domain, b.Domain); order != 0 {
+		return order
+	}
+	return strings.Compare(dns.Type(a.QueryType).String(), dns.Type(b.QueryType).String())
 }
 
 func listenControlSocket(path string) (net.Listener, error) {

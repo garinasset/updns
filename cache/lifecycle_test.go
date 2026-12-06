@@ -267,3 +267,26 @@ func BenchmarkIdlePreload8192(b *testing.B) {
 		c.TakePreloads(8)
 	}
 }
+
+func BenchmarkCacheHitParallel(b *testing.B) {
+	for _, records := range []int{1, 16} {
+		b.Run(fmt.Sprint(records), func(b *testing.B) {
+			c := NewCache(1)
+			entry := testEntry(3600, time.Hour)
+			for i := 0; i < records; i++ {
+				entry.Answers = append(entry.Answers, &dns.A{
+					Hdr: dns.RR_Header{Name: "example.test.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 3600},
+					A:   []byte{192, 0, 2, byte(i)},
+				})
+			}
+			c.Set("key", entry)
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					c.Get("key")
+				}
+			})
+		})
+	}
+}

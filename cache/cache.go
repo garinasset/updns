@@ -31,6 +31,12 @@ type EntryStatus struct {
 	HitCount  int    `json:"hit_count"`
 }
 
+// Hit holds an immutable cache snapshot captured at the time of a cache hit.
+type Hit struct {
+	entry CacheEntry
+	now   time.Time
+}
+
 type node struct {
 	key     string
 	entry   CacheEntry
@@ -123,6 +129,7 @@ func (c *Cache) setLocked(key string, entry *CacheEntry) {
 		return
 	}
 	copyEntry := *entry
+	// Stored records stay immutable so hits can copy them after unlocking.
 	copyEntry.Answers, copyEntry.Authority = cloneRecords(entry.Answers), cloneRecords(entry.Authority)
 	if copyEntry.CreatedAt.IsZero() {
 		copyEntry.CreatedAt = time.Now()
@@ -258,24 +265,37 @@ func (c *Cache) isCurrentLocked(key string, previous *CacheEntry, epoch uint64) 
 
 func (c *Cache) Get(key string) (*CacheEntry, bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.getLocked(key)
+	hit, ok := c.getLocked(c.entries[key])
+	c.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	return hit.Copy(), true
 }
 
 func (c *Cache) GetForRoute(key, route string) (*CacheEntry, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if n := c.entries[key]; n == nil || n.entry.Route != route {
+	hit, ok := c.GetForRouteSnapshot(key, route)
+	if !ok {
 		return nil, false
 	}
-	return c.getLocked(key)
+	return hit.Copy(), true
 }
 
-func (c *Cache) getLocked(key string) (*CacheEntry, bool) {
+// GetForRouteSnapshot records a hit and captures its immutable data.
+func (c *Cache) GetForRouteSnapshot(key, route string) (Hit, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	n := c.entries[key]
+	if n == nil || n.entry.Route != route {
+		return Hit{}, false
+	}
+	return c.getLocked(n)
+}
+
+func (c *Cache) getLocked(n *node) (Hit, bool) {
 	now := time.Now()
 	if n == nil || !now.Before(n.entry.ExpireTime) {
-		return nil, false
+		return Hit{}, false
 	}
 	if n.entry.HitCount < math.MaxInt {
 		n.entry.HitCount++
@@ -283,11 +303,16 @@ func (c *Cache) getLocked(key string) (*CacheEntry, bool) {
 	c.sequence++
 	n.touched = c.sequence
 	heap.Fix(&c.eviction, n.index[0])
-	result := n.entry
-	result.Answers, result.Authority = cloneRecords(n.entry.Answers), cloneRecords(n.entry.Authority)
+	return Hit{entry: n.entry, now: now}, true
+}
+
+// Copy returns independent records with TTLs aged to the time of the hit.
+func (h Hit) Copy() *CacheEntry {
+	result := h.entry
+	result.Answers, result.Authority = cloneRecords(h.entry.Answers), cloneRecords(h.entry.Authority)
 	elapsed := uint32(0)
-	if now.After(result.CreatedAt) {
-		elapsed = uint32(now.Sub(result.CreatedAt) / time.Second)
+	if h.now.After(result.CreatedAt) {
+		elapsed = uint32(h.now.Sub(result.CreatedAt) / time.Second)
 	}
 	for _, records := range [][]dns.RR{result.Answers, result.Authority} {
 		for _, rr := range records {
@@ -298,7 +323,7 @@ func (c *Cache) getLocked(key string) (*CacheEntry, bool) {
 			}
 		}
 	}
-	return &result, true
+	return &result
 }
 
 func (c *Cache) Remove(key string) {

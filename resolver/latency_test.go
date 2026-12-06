@@ -47,7 +47,7 @@ func TestOptimalHedgeMeasuresWinnerFromOwnStart(t *testing.T) {
 	_ = r.RegisterUpstream(&config.UpstreamDNS{Name: "added", Protocol: "udp", Address: added, Timeout: 1})
 	names := []string{"original", "added"}
 	state := &selection{preferred: "original", latency: 80 * time.Millisecond}
-	r.selections[selectionKey(names)] = state
+	r.selections[UpstreamGroupKey(names)] = state
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, winner, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
@@ -85,7 +85,7 @@ func TestOptimalOriginalCanWinAfterHedge(t *testing.T) {
 	_ = r.RegisterUpstream(&config.UpstreamDNS{Name: "added", Protocol: "udp", Address: added, Timeout: 1})
 	names := []string{"original", "added"}
 	state := &selection{preferred: "original", latency: 20 * time.Millisecond}
-	r.selections[selectionKey(names)] = state
+	r.selections[UpstreamGroupKey(names)] = state
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, winner, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
@@ -107,7 +107,7 @@ func TestOptimalHedgeCancellation(t *testing.T) {
 	}
 
 	names := []string{"a", "b"}
-	r.selections[selectionKey(names)] = &selection{preferred: "a", latency: 10 * time.Millisecond}
+	r.selections[UpstreamGroupKey(names)] = &selection{preferred: "a", latency: 10 * time.Millisecond}
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
 	_, _, err := r.ResolveStrategy(ctx, "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
@@ -126,7 +126,7 @@ func TestOptimalFailedRaceClearsSelection(t *testing.T) {
 	_ = r.RegisterUpstream(&config.UpstreamDNS{Name: "invalid", Protocol: "udp", Address: invalid, Timeout: 1})
 	names := []string{"invalid", "missing"}
 	state := &selection{preferred: "invalid", latency: 400 * time.Millisecond}
-	r.selections[selectionKey(names)] = state
+	r.selections[UpstreamGroupKey(names)] = state
 	start := time.Now()
 	_, _, err := r.ResolveStrategy(context.Background(), "example.org.", dns.TypeA, names, config.StrategyOptimal, "", nil)
 	if err == nil || state.preferred != "" {

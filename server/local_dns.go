@@ -81,7 +81,8 @@ func (l *localDNS) reload() error {
 		}
 		l.settings, l.configInfo, l.configured = settings, info, true
 	}
-	var sources []localSource
+	var sourceBuffer [8]localSource
+	sources := sourceBuffer[:0]
 	seen := make(map[string]bool)
 	add := func(path string, lease bool) error {
 		if path == "" || seen[path] {
@@ -147,7 +148,8 @@ func (l *localDNS) reload() error {
 			return err
 		}
 	}
-	l.sources, l.forward, l.reverse, l.loaded = sources, forward, reverse, true
+	l.sources = append([]localSource(nil), sources...)
+	l.forward, l.reverse, l.loaded = forward, reverse, true
 	return nil
 }
 
@@ -347,7 +349,7 @@ func (s *Server) discardLocalCache(domain string, queryType uint16) {
 	s.queryMu.Lock()
 	defer s.queryMu.Unlock()
 	if s.cache != nil {
-		key := fmt.Sprintf("%s:%d", domain, queryType)
+		key := cacheKeyFor(domain, queryType)
 		if previous, _ := s.cache.Snapshot(key); previous != nil {
 			s.cache.Remove(key)
 			if s.started {
