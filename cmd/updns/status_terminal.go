@@ -366,7 +366,8 @@ func statusFrame(status *server.ServiceStatus, width, height, offset int) (strin
 	out := &layoutWriter{Writer: &head, width: contentWidth}
 	writeField(out, "Status", "Running")
 	writeField(out, "Listen", fmt.Sprintf(":%d UDP / TCP", status.Port))
-	writeField(out, "Sockets", formatSockets(status))
+	writeField(out, "Sockets", formatProtocolCounts(status.Sockets))
+	writeField(out, "In-Flight", formatProtocolCounts(status.InFlight))
 	service := strings.Split(strings.TrimSuffix(head.String(), "\n"), "\n")
 	head.Reset()
 	writeField(out, "Status", enabledText(status.CacheEnabled))

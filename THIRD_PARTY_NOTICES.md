@@ -34,10 +34,10 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
-## github.com/miekg/dns v1.1.56
+## github.com/miekg/dns v1.1.74
 
 License: BSD-3-Clause  
-Source: <https://github.com/miekg/dns/tree/v1.1.56>
+Source: <https://github.com/miekg/dns/tree/v1.1.74>
 
 BSD 3-Clause License
 
@@ -95,15 +95,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## golang.org/x/net v0.17.0, golang.org/x/sys v0.13.0,
-## golang.org/x/term v0.13.0
+## golang.org/x/net v0.63.0, golang.org/x/sys v0.50.0,
+## golang.org/x/term v0.48.0
 
 License: BSD-3-Clause  
-Sources: <https://github.com/golang/net/tree/v0.17.0>,
-<https://github.com/golang/sys/tree/v0.13.0>,
-<https://github.com/golang/term/tree/v0.13.0>
+Sources: <https://github.com/golang/net/tree/v0.63.0>,
+<https://github.com/golang/sys/tree/v0.50.0>,
+<https://github.com/golang/term/tree/v0.48.0>
 
-Copyright (c) 2009 The Go Authors. All rights reserved.
+Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -114,7 +114,7 @@ met:
 * Redistributions in binary form must reproduce the above copyright notice,
   this list of conditions and the following disclaimer in the documentation
   and/or other materials provided with the distribution.
-* Neither the name of Google Inc. nor the names of its contributors may be
+* Neither the name of Google LLC nor the names of its contributors may be
   used to endorse or promote products derived from this software without
   specific prior written permission.
 

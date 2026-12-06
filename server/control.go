@@ -67,6 +67,7 @@ func DomainListControl(action, name string) ([]DomainListStatus, error) {
 type ServiceStatus struct {
 	Port          int                       `json:"port"`
 	Sockets       *resolver.UpstreamSockets `json:"sockets,omitempty"`
+	InFlight      *resolver.UpstreamQueries `json:"in_flight,omitempty"`
 	CacheEnabled  bool                      `json:"cache_enabled"`
 	CacheSize     int                       `json:"cache_size"`
 	CacheTypes    []uint16                  `json:"cache_types"`
@@ -115,8 +116,9 @@ func readServiceStatusWithin(path string, all bool, timeout time.Duration) (*Ser
 
 func (s *Server) status(all bool) *ServiceStatus {
 	sockets := s.resolver.UpstreamSockets()
+	inFlight := s.resolver.UpstreamQueries()
 	status := &ServiceStatus{
-		Port: s.cfg.Port, Sockets: &sockets, CacheEnabled: s.cache != nil,
+		Port: s.cfg.Port, Sockets: &sockets, InFlight: &inFlight, CacheEnabled: s.cache != nil,
 		CacheSize: s.cfg.CacheSize, CacheTypes: append([]uint16(nil), s.cfg.CacheRR...),
 		CachePrefetch: s.cache != nil && s.cfg.CachePrefetch,
 	}

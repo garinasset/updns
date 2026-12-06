@@ -205,6 +205,19 @@ func (c *Cache) Suspend(key string) {
 func (c *Cache) TakePreloads(limit int) ([]*CacheEntry, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.takePreloadsLocked(limit)
+}
+
+// TakePreloadsWithNext also returns the next refresh under the same lock.
+func (c *Cache) TakePreloadsWithNext(limit int) ([]*CacheEntry, uint64, time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries, epoch := c.takePreloadsLocked(limit)
+	next, scheduled := c.nextPreloadLocked()
+	return entries, epoch, next, scheduled
+}
+
+func (c *Cache) takePreloadsLocked(limit int) ([]*CacheEntry, uint64) {
 	now := time.Now()
 	for c.due.Len() > 0 && !now.Before(c.due.nodes[0].refresh) {
 		heap.Push(&c.ready, heap.Pop(&c.due))
@@ -223,6 +236,10 @@ func (c *Cache) TakePreloads(limit int) ([]*CacheEntry, uint64) {
 func (c *Cache) NextPreload() (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.nextPreloadLocked()
+}
+
+func (c *Cache) nextPreloadLocked() (time.Time, bool) {
 	if c.ready.Len() > 0 {
 		return time.Time{}, true
 	}
@@ -234,11 +251,18 @@ func (c *Cache) NextPreload() (time.Time, bool) {
 
 // Commit prevents old work from overwriting or resurrecting deleted entries.
 func (c *Cache) Commit(key string, previous *CacheEntry, epoch uint64, replacement *CacheEntry) bool {
+	committed, _ := c.CommitWithSchedule(key, previous, epoch, replacement)
+	return committed
+}
+
+// CommitWithSchedule reports whether the earliest scheduled refresh became earlier.
+func (c *Cache) CommitWithSchedule(key string, previous *CacheEntry, epoch uint64, replacement *CacheEntry) (bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.isCurrentLocked(key, previous, epoch) {
-		return false
+		return false, false
 	}
+	before, hadSchedule := c.nextPreloadLocked()
 	current := c.entries[key]
 	if replacement == nil || replacement.TTL == 0 {
 		if current != nil && time.Now().Before(current.entry.ExpireTime) {
@@ -251,7 +275,8 @@ func (c *Cache) Commit(key string, previous *CacheEntry, epoch uint64, replaceme
 	} else {
 		c.setLocked(key, replacement)
 	}
-	return true
+	next, scheduled := c.nextPreloadLocked()
+	return true, scheduled && (!hadSchedule || next.Before(before))
 }
 
 // IsCurrent checks whether a snapshot still permits a commit.

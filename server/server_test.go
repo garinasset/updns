@@ -16,6 +16,7 @@ import (
 
 	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/config"
+	"github.com/garinasset/updns/resolver"
 	"github.com/miekg/dns"
 )
 
@@ -602,13 +603,63 @@ func TestControlStatusReportsLiveUpstreamSockets(t *testing.T) {
 	if err != nil || status.Sockets == nil || status.Sockets.UDP != 1 || status.Sockets.TCP != 0 || status.Sockets.DoT != 0 || status.Sockets.DoH != 0 {
 		t.Fatalf("active sockets: status=%+v error=%v", status, err)
 	}
+	if status.InFlight == nil || status.InFlight.UDP != 1 {
+		t.Fatalf("active queries: %+v", status.InFlight)
+	}
 	release <- struct{}{}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 	status, err = readServiceStatus(srv.controlSocketPath, false)
-	if err != nil || status.Sockets == nil || status.Sockets.UDP != 0 {
+	if err != nil || status.Sockets == nil || status.Sockets.UDP != 1 {
 		t.Fatalf("completed sockets: status=%+v error=%v", status, err)
+	}
+	if status.InFlight == nil || *status.InFlight != (resolver.UpstreamQueries{}) {
+		t.Fatalf("completed queries: %+v", status.InFlight)
+	}
+}
+
+func TestPublishCacheSizeRestoresChangedFile(t *testing.T) {
+	srv := &Server{cache: cache.NewCache(2)}
+	path := filepath.Join(t.TempDir(), "cache-size")
+	srv.publishCacheSizeAt(path)
+	first, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	srv.publishCacheSizeAt(path)
+	second, err := os.Stat(path)
+	if err != nil || !sameLocalFile(first, second) {
+		t.Fatalf("unchanged status was rewritten: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	srv.publishCacheSizeAt(path)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "0\n" {
+		t.Fatalf("deleted status not restored: %q, %v", data, err)
+	}
+	if err := os.WriteFile(path, []byte("wrong\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv.publishCacheSizeAt(path)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "0\n" {
+		t.Fatalf("changed status not restored: %q, %v", data, err)
+	}
+	srv.cache.Set("example", &cache.CacheEntry{TTL: 60, ExpireTime: time.Now().Add(time.Minute)})
+	srv.publishCacheSizeAt(path)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "1\n" {
+		t.Fatalf("new size not published: %q, %v", data, err)
+	}
+	unavailable := filepath.Join(t.TempDir(), "missing", "cache-size")
+	srv.publishCacheSizeAt(unavailable)
+	if err := os.Mkdir(filepath.Dir(unavailable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	srv.publishCacheSizeAt(unavailable)
+	if data, err := os.ReadFile(unavailable); err != nil || string(data) != "1\n" {
+		t.Fatalf("failed publication not retried: %q, %v", data, err)
 	}
 }
 

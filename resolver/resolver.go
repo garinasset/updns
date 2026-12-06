@@ -56,7 +56,9 @@ type Resolver struct {
 	upstreamRevision uint64
 	timeout          time.Duration
 	httpClient       *http.Client
-	sockets          socketCounters
+	sockets          protocolCounters
+	inFlight         protocolCounters
+	dnsPool          dnsConnectionPool
 
 	healthMu       sync.RWMutex
 	down           map[string]*upstreamHealth
@@ -98,6 +100,7 @@ func (r *Resolver) RegisterUpstream(upstream *config.UpstreamDNS) error {
 	r.mu.Lock()
 	r.upstreams[upstream.Name] = upstream
 	r.upstreamRevision++
+	r.dnsPool.closeIdle()
 	r.ClearSelection()
 	r.mu.Unlock()
 	return nil
@@ -127,6 +130,7 @@ func (r *Resolver) ReplaceUpstreamsWithPrefix(prefix string, upstreams []*config
 		r.upstreams[upstream.Name] = upstream
 	}
 	r.upstreamRevision++
+	r.dnsPool.closeIdle()
 	r.ClearSelection()
 }
 
@@ -437,50 +441,82 @@ func (r *Resolver) exchange(ctx context.Context, msg *dns.Msg, upstream *config.
 }
 
 func (r *Resolver) exchangeDNS(ctx context.Context, msg *dns.Msg, address, network string, timeout time.Duration) (*dns.Msg, error) {
-	client := &dns.Client{Net: network, Timeout: timeout}
-	conn, err := client.DialContext(ctx, address)
-	if err != nil {
-		return nil, fmt.Errorf("%s dial failed for %s: %w", network, address, err)
-	}
-	counter := &r.sockets.udp
+	active := &r.inFlight.udp
 	if network == "tcp" {
-		counter = &r.sockets.tcp
+		active = &r.inFlight.tcp
 	} else if network == "tcp-tls" {
-		counter = &r.sockets.dot
+		active = &r.inFlight.dot
 	}
-	counter.Add(1)
-	var once sync.Once
-	closeConn := func() {
-		once.Do(func() {
-			conn.Close()
-			counter.Add(-1)
-		})
-	}
-	defer closeConn()
-	// This DNS library applies context deadlines but does not interrupt an
-	// established connection on cancellation.
-	stop := context.AfterFunc(ctx, closeConn)
-	defer stop()
-	resp, _, err := client.ExchangeWithConnContext(ctx, msg, conn)
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-			// The socket deadline can fire before the context's deadline timer.
-			<-ctx.Done()
+	active.Add(1)
+	defer active.Add(-1)
+	client := &dns.Client{Net: network, Timeout: timeout}
+	key := dnsPoolKey{network: network, address: address}
+	for attempt := 0; ; attempt++ {
+		pooled, generation := r.dnsPool.take(key, msg.Id)
+		reused := pooled != nil
+		if pooled == nil {
+			conn, err := client.DialContext(ctx, address)
+			if err != nil {
+				return nil, fmt.Errorf("%s dial failed for %s: %w", network, address, err)
+			}
+			counter := &r.sockets.udp
+			if network == "tcp" {
+				counter = &r.sockets.tcp
+			} else if network == "tcp-tls" {
+				counter = &r.sockets.dot
+			}
+			counter.Add(1)
+			var once sync.Once
+			pooled = &pooledDNSConn{conn: conn, key: key, created: time.Now(), close: func() {
+				once.Do(func() {
+					conn.Close()
+					counter.Add(-1)
+				})
+			}}
 		}
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
+		if network == "udp" {
+			pooled.ids[pooled.uses] = msg.Id
+			pooled.uses++
+		}
+		pooled.conn.UDPSize = client.UDPSize
+		stop := context.AfterFunc(ctx, pooled.close)
+		resp, _, err := client.ExchangeWithConnContext(ctx, msg, pooled.conn)
+		stopped := stop()
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+				<-ctx.Done()
+			}
+		}
+		if ctx.Err() != nil {
+			pooled.close()
+			return nil, ctx.Err()
+		}
+		if err == nil && stopped {
+			if validateReply(msg, resp) == nil {
+				r.dnsPool.put(pooled, generation)
+			} else {
+				pooled.close()
+			}
+			return resp, nil
+		}
+		pooled.close()
+		if err == nil {
+			return nil, context.Canceled
+		}
+		if reused && network != "udp" && attempt == 0 &&
+			(errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+				errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
+			continue
+		}
 		return nil, fmt.Errorf("%s query failed for %s: %w", network, address, err)
 	}
-
-	return resp, nil
 }
 
 // queryDoH performs DNS resolution over HTTPS (DoH)
 func (r *Resolver) queryDoH(ctx context.Context, msg *dns.Msg, address string) (*dns.Msg, error) {
+	r.inFlight.doh.Add(1)
+	defer r.inFlight.doh.Add(-1)
 	endpoint, err := url.Parse(address)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
 		return nil, fmt.Errorf("invalid DoH URL %q", address)

@@ -137,6 +137,54 @@ func TestPreloadThresholdPriorityAndReservation(t *testing.T) {
 	}
 }
 
+func TestCommitWithScheduleOnlyReportsEarlierWork(t *testing.T) {
+	c := NewCache(4)
+	now := time.Now()
+	entry := func(refresh time.Time) *CacheEntry {
+		return &CacheEntry{TTL: 100, ExpireTime: refresh.Add(20 * time.Second)}
+	}
+	commit := func(key string, replacement *CacheEntry, wantEarlier bool) {
+		t.Helper()
+		previous, epoch := c.Snapshot(key)
+		committed, earlier := c.CommitWithSchedule(key, previous, epoch, replacement)
+		if !committed || earlier != wantEarlier {
+			t.Fatalf("commit %s: committed=%t earlier=%t, want earlier=%t", key, committed, earlier, wantEarlier)
+		}
+	}
+	commit("first", entry(now.Add(time.Minute)), true)
+	commit("later", entry(now.Add(2*time.Minute)), false)
+	commit("earlier", entry(now.Add(30*time.Second)), true)
+	commit("earlier", entry(now.Add(3*time.Minute)), false)
+	commit("missing", nil, false)
+
+	c.Set("ready", entry(now.Add(-time.Second)))
+	c.TakePreloads(0)
+	commit("new-ready", entry(now.Add(-2*time.Second)), false)
+	old, epoch := c.Snapshot("first")
+	c.Clear()
+	if committed, earlier := c.CommitWithSchedule("first", old, epoch, entry(now)); committed || earlier {
+		t.Fatal("stale commit reported a schedule change")
+	}
+}
+
+func TestTakePreloadsWithNextKeepsReadyAndFutureWork(t *testing.T) {
+	c := NewCache(4)
+	now := time.Now()
+	c.Set("first", &CacheEntry{Query: "first", TTL: 100, ExpireTime: now.Add(-time.Second)})
+	c.Set("second", &CacheEntry{Query: "second", TTL: 100, ExpireTime: now.Add(time.Second)})
+	nextDue := now.Add(time.Minute)
+	c.Set("future", &CacheEntry{Query: "future", TTL: 100, ExpireTime: nextDue.Add(20 * time.Second)})
+
+	entries, _, next, scheduled := c.TakePreloadsWithNext(1)
+	if len(entries) != 1 || entries[0].Query != "first" || !scheduled || !next.IsZero() {
+		t.Fatal("remaining ready work was not immediately scheduled")
+	}
+	entries, _, next, scheduled = c.TakePreloadsWithNext(1)
+	if len(entries) != 1 || entries[0].Query != "second" || !scheduled || !next.Equal(nextDue) {
+		t.Fatal("next future refresh was not retained")
+	}
+}
+
 func TestExactEightyPercentThreshold(t *testing.T) {
 	now := time.Now()
 	entry := &CacheEntry{TTL: 100, CreatedAt: now, ExpireTime: now.Add(100 * time.Second)}

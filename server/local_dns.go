@@ -249,8 +249,8 @@ func (l *localDNS) lookup(domain string, queryType uint16) (*dns.Msg, string, er
 		return nil, "", nil
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if err := l.reload(); err != nil {
+		l.mu.Unlock()
 		return nil, "", fmt.Errorf("%w: %v", errLocalDNSData, err)
 	}
 	domain = strings.ToLower(dns.Fqdn(domain))
@@ -259,6 +259,7 @@ func (l *localDNS) lookup(domain string, queryType uint16) (*dns.Msg, string, er
 		records = l.reverse[domain]
 	}
 	now := l.now()
+	l.mu.Unlock()
 	var active []localRecord
 	haveHosts := false
 	haveIPv4Hosts, haveIPv6Hosts := false, false

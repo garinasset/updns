@@ -38,6 +38,7 @@ func TestUnavailableStatusFrame(t *testing.T) {
 func TestStatusFrameScrollsAndClampsAfterRefresh(t *testing.T) {
 	status := &server.ServiceStatus{Port: 53, CacheEnabled: true, CacheSize: 64, CacheTypes: []uint16{dns.TypeA}}
 	status.Sockets = &resolver.UpstreamSockets{DoH: 3}
+	status.InFlight = &resolver.UpstreamQueries{UDP: 4, DoH: 8}
 	for i := 0; i < 30; i++ {
 		status.Ranking = append(status.Ranking, cache.EntryStatus{
 			Domain: fmt.Sprintf("host-%02d.example.", i), QueryType: dns.TypeA, HitCount: 30 - i,
@@ -48,6 +49,7 @@ func TestStatusFrameScrollsAndClampsAfterRefresh(t *testing.T) {
 	if offset != 0 || page < 1 || last < 1 || !strings.Contains(frame, "host-00.example.") ||
 		strings.Contains(frame, "host-29.example.") || !strings.Contains(frame, "█│") ||
 		!strings.Contains(frame, "╭─ SERVICE") || !strings.Contains(frame, "Sockets      : UDP 0 / TCP 0 / DoT 0 / DoH 3") ||
+		!strings.Contains(frame, "In-Flight    : UDP 4 / TCP 0 / DoT 0 / DoH 8") ||
 		!strings.Contains(frame, "╭─ CACHE HIT RANKING") ||
 		region.top >= region.bottom {
 		t.Fatalf("unexpected first frame: offset=%d page=%d max=%d\n%s", offset, page, last, frame)

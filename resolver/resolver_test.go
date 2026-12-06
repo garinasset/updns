@@ -344,7 +344,7 @@ func TestCNAMEFinalAnswersAndNegativeTTL(t *testing.T) {
 	}
 }
 
-func startDNSUpstream(t *testing.T, network, address string, handler dns.HandlerFunc) string {
+func startDNSUpstream(t testing.TB, network, address string, handler dns.HandlerFunc) string {
 	t.Helper()
 	s := &dns.Server{Net: network, Handler: handler}
 	var err error
@@ -706,6 +706,9 @@ func TestResolveCancellationInterruptsTLSHandshake(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("TLS handshake did not start")
 	}
+	if got := r.UpstreamQueries(); got.DoT != 1 {
+		t.Fatalf("DoT queries during handshake = %+v", got)
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -714,6 +717,9 @@ func TestResolveCancellationInterruptsTLSHandshake(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("TLS handshake was not canceled")
+	}
+	if got := r.UpstreamQueries(); got != (UpstreamQueries{}) {
+		t.Fatalf("queries after TLS cancellation = %+v", got)
 	}
 	select {
 	case err := <-closed:

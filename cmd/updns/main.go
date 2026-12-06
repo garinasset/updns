@@ -17,6 +17,7 @@ import (
 	"github.com/garinasset/updns/config"
 	"github.com/garinasset/updns/logging"
 	"github.com/garinasset/updns/openwrt/updns/integration"
+	"github.com/garinasset/updns/resolver"
 	"github.com/garinasset/updns/server"
 	"github.com/miekg/dns"
 	"github.com/rivo/uniseg"
@@ -318,7 +319,8 @@ func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {
 	writeSection(out, "SERVICE")
 	writeField(out, "Status", "Running")
 	writeField(out, "Listen", fmt.Sprintf(":%d UDP / TCP", status.Port))
-	writeField(out, "Sockets", formatSockets(status))
+	writeField(out, "Sockets", formatProtocolCounts(status.Sockets))
+	writeField(out, "In-Flight", formatProtocolCounts(status.InFlight))
 	writeSection(out, "CACHE")
 	writeField(out, "Status", enabledText(status.CacheEnabled))
 	writeField(out, "Entries", fmt.Sprintf("%d / %d", status.Entries, status.CacheSize))
@@ -352,8 +354,7 @@ func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {
 	fmt.Fprintln(out)
 }
 
-func formatSockets(status *server.ServiceStatus) string {
-	s := status.Sockets
+func formatProtocolCounts(s *resolver.ProtocolCounts) string {
 	if s == nil {
 		return "Unavailable"
 	}

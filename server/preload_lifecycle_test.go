@@ -491,6 +491,75 @@ func TestPreloadSchedulerWakesForEarlierForegroundEntry(t *testing.T) {
 	}
 }
 
+func TestPreloadWakeOnlyForEarlierSchedule(t *testing.T) {
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(query)
+		ttl := uint32(100)
+		switch query.Question[0].Name {
+		case "later.example.":
+			ttl = 200
+		case "early.example.":
+			ttl = 10
+		case "full.example.":
+			ttl = 1
+		}
+		response.Answer = []dns.RR{&dns.A{
+			Hdr: dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: ttl},
+			A:   net.IPv4(192, 0, 2, 1),
+		}}
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	for _, step := range []struct {
+		name string
+		wake bool
+	}{
+		{"first.example.", true},
+		{"later.example.", false},
+		{"early.example.", true},
+	} {
+		if _, err := srv.Query(step.name, dns.TypeA); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-srv.preloadWake:
+			if !step.wake {
+				t.Fatalf("%s caused an unnecessary wake", step.name)
+			}
+		default:
+			if step.wake {
+				t.Fatalf("%s did not wake the scheduler", step.name)
+			}
+		}
+	}
+
+	seedPreload(srv, "background.example.", -time.Second)
+	srv.preloadCacheEntries()
+	srv.queryWG.Wait()
+	select {
+	case <-srv.preloadWake:
+		t.Fatal("non-full prefetch with a later refresh caused an unnecessary wake")
+	default:
+	}
+
+	srv.queryMu.Lock()
+	srv.preloading = preloadConcurrency(srv.cfg.CacheSize)
+	srv.queryMu.Unlock()
+	if _, err := srv.Query("full.example.", dns.TypeA); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-srv.preloadWake:
+		t.Fatal("full scheduler woke before a slot was released")
+	default:
+	}
+	srv.queryMu.Lock()
+	srv.preloading = 0
+	srv.queryMu.Unlock()
+}
+
 func TestPreloadSchedulerImmediatelyFillsFreedSlot(t *testing.T) {
 	started := make(chan struct{}, 32)
 	releaseOne := make(chan struct{}, 1)
@@ -599,5 +668,21 @@ func TestPrefetchWaitLog(t *testing.T) {
 	result := &QueryResult{Domain: "wait.example.", QueryType: "A", PrefetchWait: true}
 	if got := FormatQueryLog("SRV", result, "", ""); !strings.Contains(got, "→ Prefetch Hit →") {
 		t.Fatalf("missing waiting path: %s", got)
+	}
+}
+
+func BenchmarkPreloadIdleSchedule(b *testing.B) {
+	srv, err := NewServer(config.DefaultConfig())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer srv.Stop()
+	for i := 0; i < 1500; i++ {
+		seedPreload(srv, fmt.Sprintf("bench%d.example.", i), time.Hour)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		srv.preloadCacheEntries()
 	}
 }

@@ -123,6 +123,7 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 			err = errors.New("DNS resolution returned no result")
 		}
 		if s.flights[key] == flight {
+			wakePreloader := false
 			_, cacheableType := s.cacheTypes[queryType]
 			if s.cache != nil && cacheableType {
 				var replacement *cache.CacheEntry
@@ -134,17 +135,19 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 						CreatedAt: now, ExpireTime: now.Add(time.Duration(result.TTL) * time.Second),
 					}
 				}
-				committed := s.cache.Commit(key, previous, epoch, replacement)
-				if committed {
-					s.wakePreloader()
-				}
+				committed, earlier := s.cache.CommitWithSchedule(key, previous, epoch, replacement)
+				wakePreloader = earlier
 				if committed && s.started && (replacement != nil || previous != nil) {
 					s.publishCacheSize()
 				}
 			}
 			delete(s.flights, key)
 			if preload {
+				wakePreloader = wakePreloader || s.preloading >= preloadConcurrency(s.cfg.CacheSize)
 				s.preloading--
+			}
+			// A full scheduler is woken when a preload releases a slot.
+			if wakePreloader && s.preloading < preloadConcurrency(s.cfg.CacheSize) {
 				s.wakePreloader()
 			}
 		}

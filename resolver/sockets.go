@@ -6,27 +6,38 @@ import (
 	"sync/atomic"
 )
 
-type UpstreamSockets struct {
+type ProtocolCounts struct {
 	UDP int64 `json:"udp"`
 	TCP int64 `json:"tcp"`
 	DoT int64 `json:"dot"`
 	DoH int64 `json:"doh"`
 }
 
-type socketCounters struct {
+type UpstreamSockets = ProtocolCounts
+type UpstreamQueries = ProtocolCounts
+
+type protocolCounters struct {
 	udp atomic.Int64
 	tcp atomic.Int64
 	dot atomic.Int64
 	doh atomic.Int64
 }
 
-func (r *Resolver) UpstreamSockets() UpstreamSockets {
-	return UpstreamSockets{
-		UDP: r.sockets.udp.Load(),
-		TCP: r.sockets.tcp.Load(),
-		DoT: r.sockets.dot.Load(),
-		DoH: r.sockets.doh.Load(),
+func (c *protocolCounters) snapshot() ProtocolCounts {
+	return ProtocolCounts{
+		UDP: c.udp.Load(),
+		TCP: c.tcp.Load(),
+		DoT: c.dot.Load(),
+		DoH: c.doh.Load(),
 	}
+}
+
+func (r *Resolver) UpstreamSockets() UpstreamSockets {
+	return r.sockets.snapshot()
+}
+
+func (r *Resolver) UpstreamQueries() UpstreamQueries {
+	return r.inFlight.snapshot()
 }
 
 type trackedSocket struct {
@@ -51,4 +62,5 @@ func (c *trackedSocket) Close() error {
 
 func (r *Resolver) CloseIdleConnections() {
 	r.httpClient.CloseIdleConnections()
+	r.dnsPool.closeIdle()
 }

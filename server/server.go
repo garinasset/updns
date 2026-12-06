@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"net/url"
@@ -52,6 +53,8 @@ type Server struct {
 	warnLimit           *warnLimiter
 	bindings            *serviceBindings
 	local               *localDNS
+	cacheStatusInfo     fs.FileInfo
+	cacheStatusSize     int
 	listUpdateMu        sync.Mutex
 	listStatusMu        sync.RWMutex
 	listStatuses        map[string]DomainListStatus
@@ -611,7 +614,7 @@ func (s *Server) preloadCacheEntries() (time.Time, bool) {
 	if s.cache == nil || s.ctx.Err() != nil || s.preloading >= limit {
 		return time.Time{}, false
 	}
-	entries, epoch := s.cache.TakePreloads(limit - s.preloading)
+	entries, epoch, next, scheduled := s.cache.TakePreloadsWithNext(limit - s.preloading)
 	for _, entry := range entries {
 		key := cacheKeyFor(entry.Query, entry.QueryType)
 		own := s.findMatchingRule(entry.Query)
@@ -630,7 +633,7 @@ func (s *Server) preloadCacheEntries() (time.Time, bool) {
 	if s.preloading >= limit {
 		return time.Time{}, false
 	}
-	return s.cache.NextPreload()
+	return next, scheduled
 }
 
 func (s *Server) queryMetadata(domain string, queryType uint16) *QueryResult {
@@ -1252,9 +1255,28 @@ func cacheKeyFor(domain string, queryType uint16) string {
 }
 
 func (s *Server) publishCacheSize() {
-	if err := os.WriteFile(cacheStatusPath, fmt.Appendf(nil, "%d\n", s.GetCacheSize()), 0644); err != nil {
-		logging.Warnf("failed to publish cache size: %v", err)
+	s.publishCacheSizeAt(cacheStatusPath)
+}
+
+func (s *Server) publishCacheSizeAt(path string) {
+	size := s.GetCacheSize()
+	if s.cacheStatusInfo != nil && size == s.cacheStatusSize {
+		info, err := os.Stat(path)
+		if err == nil && sameLocalFile(info, s.cacheStatusInfo) {
+			return
+		}
 	}
+	s.cacheStatusInfo = nil
+	if err := os.WriteFile(path, fmt.Appendf(nil, "%d\n", size), 0644); err != nil {
+		logging.Warnf("failed to publish cache size: %v", err)
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		logging.Warnf("failed to stat cache size file: %v", err)
+		return
+	}
+	s.cacheStatusInfo, s.cacheStatusSize = info, size
 }
 
 func (s *Server) upstreamsSnapshot() []config.UpstreamDNS {
