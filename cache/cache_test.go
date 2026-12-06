@@ -85,6 +85,105 @@ func TestCacheSize(t *testing.T) {
 	}
 }
 
+func TestCacheHitPreservesEDNSMetadataAndCopiesAdditional(t *testing.T) {
+	c := NewCache(10)
+	defer c.Stop()
+	now := time.Now()
+	responseOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
+	responseOPT.SetDo(true)
+	requestOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1400}}
+	requestOPT.SetDo(true)
+	entry := &CacheEntry{
+		Query: "example.com.", QueryType: dns.TypeA, TTL: 60,
+		CreatedAt: now.Add(-3 * time.Second), ExpireTime: now.Add(time.Minute),
+		Additional: []dns.RR{
+			&dns.TXT{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60}, Txt: []string{"extra"}},
+			responseOPT,
+		},
+		RequestOPT: requestOPT,
+	}
+	c.Set("example.com.:1:edns:test", entry)
+
+	hit, found := c.Get("example.com.:1:edns:test")
+	if !found {
+		t.Fatal("EDNS cache entry not found")
+	}
+	cached := hit
+	txt, ok := cached.Additional[0].(*dns.TXT)
+	if !ok || txt.Hdr.Ttl > 57 {
+		t.Fatalf("cached additional TTL = %#v, want it aged", cached.Additional[0])
+	}
+	cachedOPT, ok := cached.Additional[1].(*dns.OPT)
+	if !ok || cachedOPT.Hdr.Ttl != responseOPT.Hdr.Ttl {
+		t.Fatalf("cached OPT header = %#v, want EDNS flags preserved", cached.Additional[1])
+	}
+	cached.RequestOPT.SetDo(false)
+	txt.Hdr.Ttl = 1
+	next, found := c.Get("example.com.:1:edns:test")
+	if !found {
+		t.Fatal("EDNS cache entry disappeared")
+	}
+	nextEntry := next
+	if !nextEntry.RequestOPT.Do() || nextEntry.Additional[0].Header().Ttl <= 1 {
+		t.Fatalf("cache mutation leaked into stored entry: %#v", nextEntry)
+	}
+}
+
+func TestRemoveQueryRemovesAllCacheVariants(t *testing.T) {
+	c := NewCache(10)
+	defer c.Stop()
+	expiry := time.Now().Add(time.Minute)
+	for _, key := range []string{"example.com.:1", "example.com.:1:edns:first", "example.com.:1:edns:second"} {
+		c.Set(key, &CacheEntry{Query: "example.com.", QueryType: dns.TypeA, TTL: 60, ExpireTime: expiry})
+	}
+	c.Set("other.example.:1", &CacheEntry{Query: "other.example.", QueryType: dns.TypeA, TTL: 60, ExpireTime: expiry})
+	if !c.RemoveQuery("example.com.", dns.TypeA) {
+		t.Fatal("RemoveQuery did not report removed variants")
+	}
+	if c.Size() != 1 {
+		t.Fatalf("cache size after removing query variants = %d, want 1", c.Size())
+	}
+	if _, found := c.Get("other.example.:1"); !found {
+		t.Fatal("RemoveQuery removed an unrelated entry")
+	}
+	if c.RemoveQuery("missing.example.", dns.TypeA) {
+		t.Fatal("RemoveQuery reported removing a missing query")
+	}
+}
+
+func TestStatusEntriesSeparateEDNSProfiles(t *testing.T) {
+	c := NewCache(10)
+	defer c.Stop()
+	expiry := time.Now().Add(time.Minute)
+	addEntry := func(key string, requestOPT *dns.OPT) {
+		c.Set(key, &CacheEntry{
+			Query: "example.com.", QueryType: dns.TypeA, TTL: 60, ExpireTime: expiry, RequestOPT: requestOPT,
+		})
+	}
+	addEntry("example.com.:1", nil)
+	for _, variant := range []struct {
+		key   string
+		value byte
+	}{{key: "b", value: 2}, {key: "a", value: 1}} {
+		opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
+		opt.Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{variant.value}}}
+		addEntry("example.com.:1:edns:"+variant.key, opt)
+	}
+	doOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
+	doOPT.SetDo(true)
+	addEntry("example.com.:1:edns:do", doOPT)
+
+	profiles := make(map[string]bool)
+	for _, entry := range c.StatusEntries() {
+		profiles[entry.Profile] = true
+	}
+	for _, want := range []string{"-", "EDNS#1", "EDNS#2", "EDNS+DO"} {
+		if !profiles[want] {
+			t.Errorf("cache status profiles = %v, missing %q", profiles, want)
+		}
+	}
+}
+
 func TestCacheEviction(t *testing.T) {
 	c := NewCache(2)
 	defer c.Stop()

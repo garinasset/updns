@@ -110,6 +110,107 @@ func TestResolveDoHUsesRFC8484POST(t *testing.T) {
 	}
 }
 
+func TestResolveWithEDNSForwardsOptionsAndOverridesECS(t *testing.T) {
+	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan *dns.OPT, 1)
+	upstreamServer := &dns.Server{
+		PacketConn: packetConn,
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, request *dns.Msg) {
+			if requestOPT := request.IsEdns0(); requestOPT != nil {
+				requests <- dns.Copy(requestOPT).(*dns.OPT)
+			} else {
+				t.Error("upstream request has no OPT record")
+			}
+			response := new(dns.Msg)
+			response.SetReply(request)
+			response.Answer = []dns.RR{&dns.A{
+				Hdr: dns.RR_Header{Name: request.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+				A:   net.IPv4(192, 0, 2, 20),
+			}}
+			response.SetEdns0(1232, true)
+			response.IsEdns0().Option = append(response.IsEdns0().Option, &dns.EDNS0_LOCAL{
+				Code: dns.EDNS0LOCALSTART + 1, Data: []byte{3, 4},
+			})
+			if err := w.WriteMsg(response); err != nil {
+				t.Errorf("write upstream DNS response: %v", err)
+			}
+		}),
+	}
+	go func() { _ = upstreamServer.ActivateAndServe() }()
+	defer upstreamServer.Shutdown()
+
+	r := NewResolver(0)
+	upstream := &config.UpstreamDNS{
+		Name: "test-edns", Address: packetConn.LocalAddr().String(), Protocol: "udp", Timeout: 3,
+	}
+	if err := r.RegisterUpstream(upstream); err != nil {
+		t.Fatal(err)
+	}
+	requestOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1400}}
+	requestOPT.SetDo(true)
+	requestOPT.Option = []dns.EDNS0{
+		&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{1, 2}},
+		&dns.EDNS0_SUBNET{
+			Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24,
+			Address: net.ParseIP("203.0.113.9").To4(),
+		},
+	}
+	ruleECS := netip.MustParsePrefix("198.51.100.0/24")
+	response, err := r.ResolveWithEDNS(context.Background(), "example.com", dns.TypeA, upstream.Name, &ruleECS, requestOPT)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var upstreamOPT *dns.OPT
+	select {
+	case upstreamOPT = <-requests:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not receive the EDNS query")
+	}
+	if upstreamOPT.UDPSize() != 1400 || !upstreamOPT.Do() {
+		t.Fatalf("upstream OPT header = %#v, want UDP size 1400 and DO set", upstreamOPT.Hdr)
+	}
+	foundLocalOption, foundRuleECS := false, false
+	for _, option := range upstreamOPT.Option {
+		switch option := option.(type) {
+		case *dns.EDNS0_LOCAL:
+			foundLocalOption = option.Code == dns.EDNS0LOCALSTART && string(option.Data) == string([]byte{1, 2})
+		case *dns.EDNS0_SUBNET:
+			foundRuleECS = option.SourceNetmask == 24 && option.Address.Equal(net.ParseIP("198.51.100.0").To4())
+		}
+	}
+	if !foundLocalOption || !foundRuleECS || len(upstreamOPT.Option) != 2 {
+		t.Fatalf("upstream EDNS options = %v, want custom option and rule ECS only", upstreamOPT.Option)
+	}
+	responseOPT := response.IsEdns0()
+	if responseOPT == nil || !responseOPT.Do() || len(responseOPT.Option) != 1 {
+		t.Fatalf("response OPT = %v, want upstream DO and one option", responseOPT)
+	}
+	if option, ok := responseOPT.Option[0].(*dns.EDNS0_LOCAL); !ok ||
+		option.Code != dns.EDNS0LOCALSTART+1 || string(option.Data) != string([]byte{3, 4}) {
+		t.Fatalf("response EDNS options = %v, want upstream custom option", responseOPT.Option)
+	}
+
+	_, err = r.ResolveWithEDNS(context.Background(), "example.net", dns.TypeA, upstream.Name, nil, requestOPT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case upstreamOPT = <-requests:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not receive the second EDNS query")
+	}
+	if len(upstreamOPT.Option) != 1 {
+		t.Fatalf("upstream EDNS options without rule ECS = %v, want client ECS removed and custom option retained", upstreamOPT.Option)
+	}
+	if _, ok := upstreamOPT.Option[0].(*dns.EDNS0_LOCAL); !ok {
+		t.Fatalf("upstream EDNS options without rule ECS = %v, want custom option", upstreamOPT.Option)
+	}
+}
+
 func readRequestBody(t *testing.T, request *http.Request) []byte {
 	t.Helper()
 	defer request.Body.Close()

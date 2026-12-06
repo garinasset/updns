@@ -127,7 +127,7 @@ func TestAsyncQueryRefreshesBindingsBeforeResolution(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.srv.queryMu.Lock()
-			flight := f.srv.startQueryLocked(name+":1", name, dns.TypeA, "", own, initial.signature, nil, 0, preload)
+			flight := f.srv.startQueryLocked(name+":1", name, dns.TypeA, "", own, initial.signature, nil, 0, preload, nil)
 			f.srv.queryMu.Unlock()
 			select {
 			case <-flight.done:

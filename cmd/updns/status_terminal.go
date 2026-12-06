@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/server"
 	"github.com/miekg/dns"
 	"github.com/rivo/uniseg"
@@ -22,7 +23,9 @@ import (
 const (
 	statusRefreshInterval = time.Second
 	rankingTypeWidth      = 10
-	rankingHitWidth       = 19
+	rankingProfileWidth   = 12
+	rankingHitWidth       = len("HIT COUNT")
+	rankingColumnGap      = 2
 	rankingMinDomainWidth = 6
 	rankingRightPadding   = 2
 )
@@ -347,7 +350,9 @@ func unavailableStatusFrame(err error, width, height int) (string, int, int, int
 }
 
 func statusFrame(status *server.ServiceStatus, width, height, offset int) (string, int, int, int, statusRegion) {
-	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + 1 + rankingHitWidth + rankingRightPadding + 3
+	profileWidth := statusProfileWidth(status.Ranking)
+	hitWidth := statusHitWidth(status.Ranking)
+	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + rankingColumnGap*2 + profileWidth + hitWidth + rankingRightPadding + 3
 	if width < minWidth || height < 8 {
 		return "\x1b[H\x1b[2J" + fitStatusLine("Terminal too small; resize or press q", width), 0, 1, 0, statusRegion{}
 	}
@@ -383,7 +388,7 @@ func statusFrame(status *server.ServiceStatus, width, height, offset int) (strin
 	writeField(out, "Prefetch", enabledText(status.CachePrefetch))
 	cacheLines := strings.Split(strings.TrimSuffix(head.String(), "\n"), "\n")
 	head.Reset()
-	fmt.Fprintln(out, statusRankingRow(rankingWidth, "DOMAIN", "TYPE", "HIT COUNT"))
+	fmt.Fprintln(out, statusRankingRow(rankingWidth, "DOMAIN", "TYPE", "PROFILE", "HIT COUNT", profileWidth, hitWidth))
 	columns := strings.Split(strings.TrimSuffix(head.String(), "\n"), "\n")
 	var header []string
 	header = append(header, border("SERVICE"))
@@ -429,7 +434,7 @@ func statusFrame(status *server.ServiceStatus, width, height, offset int) (strin
 		line, bar := "│", " "
 		if index := offset + i; index < len(status.Ranking) {
 			entry := status.Ranking[index]
-			line = statusRankingRow(rankingWidth, entry.Domain, dns.Type(entry.QueryType).String(), strconv.Itoa(entry.HitCount))
+			line = statusRankingRow(rankingWidth, entry.Domain, dns.Type(entry.QueryType).String(), cacheProfileLabel(entry), strconv.Itoa(entry.HitCount), profileWidth, hitWidth)
 		} else if len(status.Ranking) == 0 && i == 0 {
 			line = boxPrefix + "(none)"
 		}
@@ -446,11 +451,41 @@ func statusFrame(status *server.ServiceStatus, width, height, offset int) (strin
 	return frame.String(), offset, page, maxOffset, region
 }
 
-func statusRankingRow(width int, domain, queryType, hits string) string {
-	domainWidth := width - uniseg.StringWidth(boxPrefix) - 1 - rankingTypeWidth - 1 - rankingHitWidth
+func statusRankingRow(width int, domain, queryType, profile, hits string, profileWidth, hitWidth int) string {
+	domainWidth := width - uniseg.StringWidth(boxPrefix) - 1 - rankingTypeWidth - rankingColumnGap*2 - profileWidth - hitWidth
 	domain = truncateStatusDomain(cleanText(domain), domainWidth)
-	return fmt.Sprintf("%s%s%s %-*s %*s", boxPrefix, domain, strings.Repeat(" ", domainWidth-uniseg.StringWidth(domain)),
-		rankingTypeWidth, queryType, rankingHitWidth, hits)
+	gap := strings.Repeat(" ", rankingColumnGap)
+	return fmt.Sprintf("%s%s%s %-*s%s%-*s%s%*s", boxPrefix, domain, strings.Repeat(" ", domainWidth-uniseg.StringWidth(domain)),
+		rankingTypeWidth, queryType, gap, profileWidth, profile, gap, hitWidth, hits)
+}
+
+func cacheProfileLabel(entry cache.EntryStatus) string {
+	if entry.Profile != "" {
+		return entry.Profile
+	}
+	if entry.DNSSEC {
+		return "EDNS+DO"
+	}
+	if entry.EDNS {
+		return "EDNS"
+	}
+	return "-"
+}
+
+func statusProfileWidth(entries []cache.EntryStatus) int {
+	width := rankingProfileWidth
+	for _, entry := range entries {
+		width = max(width, uniseg.StringWidth(cacheProfileLabel(entry)))
+	}
+	return width
+}
+
+func statusHitWidth(entries []cache.EntryStatus) int {
+	width := rankingHitWidth
+	for _, entry := range entries {
+		width = max(width, uniseg.StringWidth(strconv.Itoa(entry.HitCount)))
+	}
+	return width
 }
 
 func truncateStatusDomain(domain string, width int) string {

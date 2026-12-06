@@ -3,6 +3,8 @@ package cache
 import (
 	"container/heap"
 	"math"
+	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -14,6 +16,9 @@ type CacheEntry struct {
 	QueryType  uint16
 	Answers    []dns.RR
 	Authority  []dns.RR
+	Additional []dns.RR
+	RequestOPT *dns.OPT
+	CacheKey   string
 	Upstream   string
 	Rcode      int
 	TTL        uint32
@@ -29,6 +34,9 @@ type EntryStatus struct {
 	Domain    string `json:"domain"`
 	QueryType uint16 `json:"query_type"`
 	HitCount  int    `json:"hit_count"`
+	EDNS      bool   `json:"edns,omitempty"`
+	DNSSEC    bool   `json:"dnssec,omitempty"`
+	Profile   string `json:"profile,omitempty"`
 }
 
 // Hit holds an immutable cache snapshot captured at the time of a cache hit.
@@ -43,6 +51,11 @@ type node struct {
 	index   [3]int
 	touched uint64
 	refresh time.Time
+}
+
+type queryTypeKey struct {
+	query string
+	qtype uint16
 }
 
 // Independent indices track eviction, refresh due, and ready tasks.
@@ -96,6 +109,7 @@ func (h *entryHeap) Pop() interface{} {
 type Cache struct {
 	mu       sync.Mutex
 	entries  map[string]*node
+	byQuery  map[queryTypeKey]map[string]struct{}
 	maxSize  int
 	eviction entryHeap
 	due      entryHeap
@@ -109,7 +123,7 @@ func NewCache(maxSize int) *Cache {
 		maxSize = 0
 	}
 	return &Cache{
-		entries: make(map[string]*node), maxSize: maxSize,
+		entries: make(map[string]*node), byQuery: make(map[queryTypeKey]map[string]struct{}), maxSize: maxSize,
 		eviction: entryHeap{kind: 0}, due: entryHeap{kind: 1}, ready: entryHeap{kind: 2},
 	}
 }
@@ -131,6 +145,9 @@ func (c *Cache) setLocked(key string, entry *CacheEntry) {
 	copyEntry := *entry
 	// Stored records stay immutable so hits can copy them after unlocking.
 	copyEntry.Answers, copyEntry.Authority = cloneRecords(entry.Answers), cloneRecords(entry.Authority)
+	copyEntry.Additional = cloneRecords(entry.Additional)
+	copyEntry.RequestOPT = cloneOPT(entry.RequestOPT)
+	copyEntry.CacheKey = key
 	if copyEntry.CreatedAt.IsZero() {
 		copyEntry.CreatedAt = time.Now()
 	}
@@ -138,6 +155,7 @@ func (c *Cache) setLocked(key string, entry *CacheEntry) {
 	if previous := c.entries[key]; previous != nil {
 		copyEntry.HitCount = previous.entry.HitCount
 		touched = previous.touched
+		c.unindexQueryLocked(key, previous.entry)
 		c.detachLocked(previous)
 	} else {
 		if len(c.entries) >= c.maxSize {
@@ -151,6 +169,7 @@ func (c *Cache) setLocked(key string, entry *CacheEntry) {
 	}
 	n := &node{key: key, entry: copyEntry, index: [3]int{-1, -1, -1}, touched: touched, refresh: copyEntry.preloadAt()}
 	c.entries[key] = n
+	c.indexQueryLocked(key, copyEntry)
 	heap.Push(&c.eviction, n)
 	heap.Push(&c.due, n)
 }
@@ -176,7 +195,27 @@ func (c *Cache) removeLocked(key string) {
 	if n == nil {
 		return
 	}
+	c.unindexQueryLocked(key, n.entry)
 	c.detachLocked(n)
+}
+
+func (c *Cache) indexQueryLocked(key string, entry CacheEntry) {
+	query := queryTypeKey{query: entry.Query, qtype: entry.QueryType}
+	keys := c.byQuery[query]
+	if keys == nil {
+		keys = make(map[string]struct{})
+		c.byQuery[query] = keys
+	}
+	keys[key] = struct{}{}
+}
+
+func (c *Cache) unindexQueryLocked(key string, entry CacheEntry) {
+	query := queryTypeKey{query: entry.Query, qtype: entry.QueryType}
+	keys := c.byQuery[query]
+	delete(keys, key)
+	if len(keys) == 0 {
+		delete(c.byQuery, query)
+	}
 }
 
 // Snapshot supplies a version token without counting a cache hit.
@@ -185,7 +224,8 @@ func (c *Cache) Snapshot(key string) (*CacheEntry, uint64) {
 	defer c.mu.Unlock()
 	if n := c.entries[key]; n != nil {
 		entry := n.entry
-		entry.Answers, entry.Authority = nil, nil
+		entry.Answers, entry.Authority, entry.Additional = nil, nil, nil
+		entry.RequestOPT = nil
 		return &entry, c.epoch
 	}
 	return nil, c.epoch
@@ -226,7 +266,8 @@ func (c *Cache) takePreloadsLocked(limit int) ([]*CacheEntry, uint64) {
 	for len(selected) < limit && c.ready.Len() > 0 {
 		n := heap.Pop(&c.ready).(*node)
 		entry := n.entry
-		entry.Answers, entry.Authority = nil, nil
+		entry.Answers, entry.Authority, entry.Additional = nil, nil, nil
+		entry.RequestOPT = cloneOPT(n.entry.RequestOPT)
 		selected = append(selected, &entry)
 	}
 	return selected, c.epoch
@@ -348,12 +389,17 @@ func (c *Cache) getLocked(n *node) (Hit, bool) {
 func (h Hit) Copy() *CacheEntry {
 	result := h.entry
 	result.Answers, result.Authority = cloneRecords(h.entry.Answers), cloneRecords(h.entry.Authority)
+	result.Additional = cloneRecords(h.entry.Additional)
+	result.RequestOPT = cloneOPT(h.entry.RequestOPT)
 	elapsed := uint32(0)
 	if h.now.After(result.CreatedAt) {
 		elapsed = uint32(h.now.Sub(result.CreatedAt) / time.Second)
 	}
-	for _, records := range [][]dns.RR{result.Answers, result.Authority} {
+	for _, records := range [][]dns.RR{result.Answers, result.Authority, result.Additional} {
 		for _, rr := range records {
+			if _, isOPT := rr.(*dns.OPT); isOPT {
+				continue
+			}
 			if rr.Header().Ttl > elapsed {
 				rr.Header().Ttl -= elapsed
 			} else {
@@ -374,6 +420,7 @@ func (c *Cache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries = make(map[string]*node)
+	c.byQuery = make(map[queryTypeKey]map[string]struct{})
 	c.eviction.nodes, c.due.nodes, c.ready.nodes = nil, nil, nil
 	c.epoch++
 }
@@ -388,11 +435,48 @@ func (c *Cache) Size() int {
 func (c *Cache) StatusEntries() []EntryStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entries := make([]EntryStatus, 0, len(c.entries))
-	for _, n := range c.entries {
-		entries = append(entries, EntryStatus{Domain: n.entry.Query, QueryType: n.entry.QueryType, HitCount: n.entry.HitCount})
+	type profileGroup struct {
+		query  string
+		qtype  uint16
+		dnssec bool
 	}
-	return entries
+	type statusEntry struct {
+		entry EntryStatus
+		key   string
+	}
+	entries := make([]statusEntry, 0, len(c.entries))
+	variants := make(map[profileGroup][]int)
+	for _, n := range c.entries {
+		entry := EntryStatus{Domain: n.entry.Query, QueryType: n.entry.QueryType, HitCount: n.entry.HitCount}
+		entry.Profile = "-"
+		if n.entry.RequestOPT != nil {
+			entry.EDNS = true
+			entry.DNSSEC = n.entry.RequestOPT.Do()
+			entry.Profile = "EDNS"
+			if entry.DNSSEC {
+				entry.Profile += "+DO"
+			}
+			group := profileGroup{query: entry.Domain, qtype: entry.QueryType, dnssec: entry.DNSSEC}
+			variants[group] = append(variants[group], len(entries))
+		}
+		entries = append(entries, statusEntry{entry: entry, key: n.key})
+	}
+	for _, indexes := range variants {
+		if len(indexes) < 2 {
+			continue
+		}
+		sort.Slice(indexes, func(i, j int) bool {
+			return entries[indexes[i]].key < entries[indexes[j]].key
+		})
+		for ordinal, index := range indexes {
+			entries[index].entry.Profile += "#" + strconv.Itoa(ordinal+1)
+		}
+	}
+	result := make([]EntryStatus, len(entries))
+	for i := range entries {
+		result[i] = entries[i].entry
+	}
+	return result
 }
 
 func (c *Cache) GetAllEntries() []*CacheEntry {
@@ -402,16 +486,39 @@ func (c *Cache) GetAllEntries() []*CacheEntry {
 	for _, n := range c.entries {
 		copyEntry := n.entry
 		copyEntry.Answers, copyEntry.Authority = cloneRecords(n.entry.Answers), cloneRecords(n.entry.Authority)
+		copyEntry.Additional = cloneRecords(n.entry.Additional)
+		copyEntry.RequestOPT = cloneOPT(n.entry.RequestOPT)
 		entries = append(entries, &copyEntry)
 	}
 	return entries
 }
+
+func (c *Cache) RemoveQuery(query string, queryType uint16) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keys := c.byQuery[queryTypeKey{query: query, qtype: queryType}]
+	if len(keys) == 0 {
+		return false
+	}
+	for key := range keys {
+		c.removeLocked(key)
+	}
+	return true
+}
+
 func cloneRecords(records []dns.RR) []dns.RR {
 	cloned := make([]dns.RR, len(records))
 	for i, rr := range records {
 		cloned[i] = dns.Copy(rr)
 	}
 	return cloned
+}
+
+func cloneOPT(opt *dns.OPT) *dns.OPT {
+	if opt == nil {
+		return nil
+	}
+	return dns.Copy(opt).(*dns.OPT)
 }
 func (e *CacheEntry) preloadAt() time.Time {
 	return e.ExpireTime.Add(-time.Duration(e.TTL) * time.Second / 5)

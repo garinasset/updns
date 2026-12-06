@@ -87,10 +87,14 @@ func TestStatusFrameRendersVisibleEntries(t *testing.T) {
 			Domain: fmt.Sprintf("host-%02d.example.", i), QueryType: dns.TypeA, HitCount: 40 - i,
 		})
 	}
-	status.Ranking[10] = cache.EntryStatus{Domain: "例子.example.\x1b[31m", QueryType: dns.TypeAAAA, HitCount: 30}
+	status.Ranking[10] = cache.EntryStatus{
+		Domain: "例子.example.\x1b[31m", QueryType: dns.TypeAAAA, HitCount: 30,
+		EDNS: true, DNSSEC: true, Profile: "EDNS+DO#1",
+	}
 	frame, offset, page, last, _ := statusFrame(status, 80, 24, 10)
 	if offset != 10 || page < 2 || last != len(status.Ranking)-page ||
 		!strings.Contains(frame, "例子.example.") || !strings.Contains(frame, "AAAA") ||
+		!strings.Contains(frame, "EDNS+DO#1") ||
 		strings.Contains(frame, "\x1b[31m") || !strings.Contains(frame, "host-11.example.") ||
 		strings.Contains(frame, "host-09.example.") || strings.Contains(frame, fmt.Sprintf("host-%02d.example.", offset+page)) {
 		t.Fatalf("unexpected visible entries: offset=%d page=%d max=%d\n%s", offset, page, last, frame)
@@ -103,21 +107,29 @@ func TestStatusFrameRendersVisibleEntries(t *testing.T) {
 
 func TestStatusRankingColumnsAdaptToTerminalWidth(t *testing.T) {
 	domain := "a-very-long-hostname.例子-example.test."
-	for _, width := range []int{45, 77, 117} {
+	for _, width := range []int{58, 77, 117} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
-			header := statusRankingRow(width, "DOMAIN", "TYPE", "HIT COUNT")
-			row := statusRankingRow(width, domain, "NSEC3PARAM", fmt.Sprint(math.MaxInt))
+			hitWidth := uniseg.StringWidth(fmt.Sprint(math.MaxInt))
+			header := statusRankingRow(width, "DOMAIN", "TYPE", "PROFILE", "HIT COUNT", rankingProfileWidth, hitWidth)
+			row := statusRankingRow(width, domain, "NSEC3PARAM", "EDNS+DO#2048", fmt.Sprint(math.MaxInt), rankingProfileWidth, hitWidth)
 			if uniseg.StringWidth(header) != width || uniseg.StringWidth(row) != width {
 				t.Fatalf("columns exceed or underfill width %d: %q / %q", width, header, row)
 			}
-			typeColumn := width - rankingTypeWidth - 1 - rankingHitWidth
-			hitColumn := width - rankingHitWidth
+			typeColumn := width - rankingTypeWidth - rankingColumnGap*2 - rankingProfileWidth - hitWidth
+			profileColumn := width - rankingProfileWidth - rankingColumnGap - hitWidth
+			hitColumn := width - hitWidth
 			if uniseg.StringWidth(header[:strings.Index(header, "TYPE")]) != typeColumn ||
 				uniseg.StringWidth(row[:strings.Index(row, "NSEC3PARAM")]) != typeColumn ||
+				uniseg.StringWidth(header[:strings.Index(header, "PROFILE")]) != profileColumn ||
+				uniseg.StringWidth(row[:strings.Index(row, "EDNS+DO#2048")]) != profileColumn ||
 				uniseg.StringWidth(row[:strings.Index(row, fmt.Sprint(math.MaxInt))]) != hitColumn {
 				t.Fatalf("columns are not aligned: %q / %q", header, row)
 			}
-			if width == 45 && !strings.Contains(row, "…") {
+			if profileColumn-(typeColumn+rankingTypeWidth) != rankingColumnGap ||
+				hitColumn-(profileColumn+rankingProfileWidth) != rankingColumnGap {
+				t.Fatalf("PROFILE spacing is not equal on both sides: %q", header)
+			}
+			if width == 58 && !strings.Contains(row, "…") {
 				t.Fatalf("narrow domain was not truncated: %q", row)
 			}
 			if width == 117 && !strings.Contains(row, domain) {
@@ -125,10 +137,19 @@ func TestStatusRankingColumnsAdaptToTerminalWidth(t *testing.T) {
 			}
 		})
 	}
+	hitWidth := statusHitWidth([]cache.EntryStatus{{HitCount: 0}})
+	header := statusRankingRow(80, "DOMAIN", "TYPE", "PROFILE", "HIT COUNT", rankingProfileWidth, hitWidth)
+	profileColumn := 80 - rankingProfileWidth - rankingColumnGap - hitWidth
+	hitColumn := 80 - hitWidth
+	if uniseg.StringWidth(header[:strings.Index(header, "HIT COUNT")]) != hitColumn ||
+		hitColumn-(profileColumn+rankingProfileWidth) != rankingColumnGap {
+		t.Fatalf("single-digit hit count leaves extra space after PROFILE: %q", header)
+	}
 }
 
 func TestStatusFrameRankingRightPadding(t *testing.T) {
-	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + 1 + rankingHitWidth + rankingRightPadding + 3
+	maxHitWidth := uniseg.StringWidth(fmt.Sprint(math.MaxInt))
+	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + rankingColumnGap*2 + rankingProfileWidth + maxHitWidth + rankingRightPadding + 3
 	for _, width := range []int{minWidth, 80} {
 		for _, scrolling := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d/scrolling=%t", width, scrolling), func(t *testing.T) {
@@ -150,14 +171,16 @@ func TestStatusFrameRankingRightPadding(t *testing.T) {
 				if scrolling {
 					bar = "█"
 				}
-				if !strings.Contains(frame, "HIT COUNT   │") ||
+				if !strings.Contains(frame, "TYPE") || !strings.Contains(frame, "PROFILE") ||
+					!strings.Contains(frame, "HIT COUNT   │") ||
 					!strings.Contains(frame, fmt.Sprint(math.MaxInt)+"  "+bar+"│") {
 					t.Fatalf("ranking lacks right padding: %s", frame)
 				}
 			})
 		}
 	}
-	frame, _, _, _, _ := statusFrame(&server.ServiceStatus{}, minWidth-1, 20, 0)
+	minEmptyWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + rankingColumnGap*2 + rankingProfileWidth + rankingHitWidth + rankingRightPadding + 3
+	frame, _, _, _, _ := statusFrame(&server.ServiceStatus{}, minEmptyWidth-1, 20, 0)
 	if !strings.Contains(frame, "Terminal too small") {
 		t.Fatalf("missing minimum-width warning: %s", frame)
 	}

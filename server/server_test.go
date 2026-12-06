@@ -822,6 +822,157 @@ func TestClientSubnet(t *testing.T) {
 	}
 }
 
+func TestHandleQueryForwardsEDNSAndUsesAdvertisedUDPSize(t *testing.T) {
+	upstreamListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receivedOPT := make(chan *dns.OPT, 1)
+	upstream := &dns.Server{
+		Listener: upstreamListener,
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, request *dns.Msg) {
+			if opt := request.IsEdns0(); opt != nil {
+				receivedOPT <- dns.Copy(opt).(*dns.OPT)
+			} else {
+				t.Error("upstream request has no OPT record")
+			}
+			response := new(dns.Msg)
+			response.SetReply(request)
+			for i := 0; i < 18; i++ {
+				response.Answer = append(response.Answer, &dns.TXT{
+					Hdr: dns.RR_Header{Name: request.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
+					Txt: []string{strings.Repeat("x", 40)},
+				})
+			}
+			responseUDPSize := uint16(1232)
+			if requestOPT := request.IsEdns0(); requestOPT != nil {
+				responseUDPSize = requestOPT.UDPSize()
+			}
+			response.SetEdns0(responseUDPSize, true)
+			response.IsEdns0().Option = append(response.IsEdns0().Option, &dns.EDNS0_LOCAL{
+				Code: dns.EDNS0LOCALSTART + 1, Data: []byte{3, 4},
+			})
+			if err := w.WriteMsg(response); err != nil {
+				t.Errorf("write upstream DNS response: %v", err)
+			}
+		}),
+	}
+	go func() { _ = upstream.ActivateAndServe() }()
+	defer upstream.Shutdown()
+
+	cfg := config.DefaultConfig()
+	cfg.UseLocalResolv = false
+	cfg.UpstreamDNS = []config.UpstreamDNS{{
+		Name: "test-edns", Address: upstreamListener.Addr().String(), Protocol: "tcp", Timeout: 3,
+	}}
+	srv, err := NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	if err := srv.RegisterUpstream(&cfg.UpstreamDNS[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	downstreamConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	downstream := &dns.Server{
+		PacketConn: downstreamConn, Handler: dns.HandlerFunc(srv.handleQuery),
+	}
+	go func() { _ = downstream.ActivateAndServe() }()
+	defer downstream.Shutdown()
+
+	query := new(dns.Msg)
+	query.SetQuestion("edns.example.", dns.TypeTXT)
+	query.SetEdns0(1400, true)
+	query.IsEdns0().Option = append(query.IsEdns0().Option, &dns.EDNS0_LOCAL{
+		Code: dns.EDNS0LOCALSTART, Data: []byte{1, 2},
+	})
+	response, _, err := (&dns.Client{Net: "udp", Timeout: 5 * time.Second}).Exchange(query, downstreamConn.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case upstreamOPT := <-receivedOPT:
+		if upstreamOPT.UDPSize() != 1400 || !upstreamOPT.Do() || len(upstreamOPT.Option) != 1 {
+			t.Fatalf("upstream OPT = %#v, want forwarded payload, DO, and one option", upstreamOPT)
+		}
+		if option, ok := upstreamOPT.Option[0].(*dns.EDNS0_LOCAL); !ok ||
+			option.Code != dns.EDNS0LOCALSTART || string(option.Data) != string([]byte{1, 2}) {
+			t.Fatalf("upstream EDNS options = %v, want client option", upstreamOPT.Option)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not receive query")
+	}
+	if response.Truncated || len(response.Answer) != 18 {
+		t.Fatalf("response truncated=%t, answers=%d; want all 18 answers", response.Truncated, len(response.Answer))
+	}
+	wire, err := response.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wire) <= 512 || len(wire) > 1400 {
+		t.Fatalf("response size = %d, want greater than 512 and at most 1400", len(wire))
+	}
+	responseOPT := response.IsEdns0()
+	if responseOPT == nil || responseOPT.UDPSize() != 1400 || !responseOPT.Do() || len(responseOPT.Option) != 1 {
+		t.Fatalf("response OPT = %v, want upstream option, DO, and client UDP size", responseOPT)
+	}
+	if option, ok := responseOPT.Option[0].(*dns.EDNS0_LOCAL); !ok ||
+		option.Code != dns.EDNS0LOCALSTART+1 || string(option.Data) != string([]byte{3, 4}) {
+		t.Fatalf("response EDNS options = %v, want upstream option", responseOPT.Option)
+	}
+	if _, _, err := (&dns.Client{Net: "udp", Timeout: 5 * time.Second}).Exchange(query, downstreamConn.LocalAddr().String()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-receivedOPT:
+	case <-time.After(2 * time.Second):
+		t.Fatal("response with an EDNS option was cached")
+	}
+	query.IsEdns0().SetUDPSize(512)
+	queryWire, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	udpClient, err := net.DialUDP("udp", nil, downstreamConn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpClient.Close()
+	if err := udpClient.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := udpClient.Write(queryWire); err != nil {
+		t.Fatal(err)
+	}
+	udpResponseWire := make([]byte, 4096)
+	responseSize, err := udpClient.Read(udpResponseWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if responseSize > 512 {
+		t.Fatalf("truncated UDP response size = %d, want at most 512", responseSize)
+	}
+	smallResponse := new(dns.Msg)
+	if err := smallResponse.Unpack(udpResponseWire[:responseSize]); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case opt := <-receivedOPT:
+		if opt.UDPSize() != 512 {
+			t.Fatalf("upstream UDP size = %d, want 512", opt.UDPSize())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not receive the 512-byte EDNS query")
+	}
+	if !smallResponse.Truncated {
+		t.Fatal("512-byte EDNS payload limit did not truncate the response")
+	}
+}
+
 func TestPreloadRefreshesNearExpiryCacheEntry(t *testing.T) {
 	upstreamAddress := startTestUpstream(t)
 	cfg := config.DefaultConfig()

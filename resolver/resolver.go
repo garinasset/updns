@@ -3,6 +3,8 @@ package resolver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -143,10 +145,15 @@ func (r *Resolver) UpstreamRevision() uint64 {
 
 // Resolve performs DNS resolution against a specific upstream
 func (r *Resolver) Resolve(ctx context.Context, domain string, queryType uint16, upstreamName string, ecs *netip.Prefix) (*dns.Msg, error) {
-	return r.resolve(ctx, domain, queryType, upstreamName, ecs, true)
+	return r.resolve(ctx, domain, queryType, upstreamName, ecs, nil, true)
 }
 
-func (r *Resolver) resolve(ctx context.Context, domain string, queryType uint16, upstreamName string, ecs *netip.Prefix, recursive bool) (*dns.Msg, error) {
+// ResolveWithEDNS performs recursive resolution while forwarding EDNS options.
+func (r *Resolver) ResolveWithEDNS(ctx context.Context, domain string, queryType uint16, upstreamName string, ecs *netip.Prefix, requestOPT *dns.OPT) (*dns.Msg, error) {
+	return r.resolve(ctx, domain, queryType, upstreamName, ecs, requestOPT, true)
+}
+
+func (r *Resolver) resolve(ctx context.Context, domain string, queryType uint16, upstreamName string, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -160,7 +167,7 @@ func (r *Resolver) resolve(ctx context.Context, domain string, queryType uint16,
 		return nil, ErrUpstreamDown
 	}
 
-	resp, err := r.query(ctx, domain, queryType, upstream, ecs, recursive)
+	resp, err := r.query(ctx, domain, queryType, upstream, ecs, requestOPT, recursive)
 	r.record(ctx, upstreamName, err)
 	return resp, err
 }
@@ -250,10 +257,15 @@ func allUpstreamsFailed(domain string, failures []string, allNotReady bool) erro
 // ResolveMultiple queries upstreams in order and returns the first valid
 // final response, whatever its RCODE.
 func (r *Resolver) ResolveMultiple(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
-	return r.resolveMultiple(ctx, domain, queryType, upstreamNames, ecs, true)
+	return r.resolveMultiple(ctx, domain, queryType, upstreamNames, ecs, nil, true)
 }
 
-func (r *Resolver) resolveMultiple(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, error) {
+// ResolveMultipleWithEDNS tries upstreams in order while forwarding EDNS options.
+func (r *Resolver) ResolveMultipleWithEDNS(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, requestOPT *dns.OPT) (*dns.Msg, string, error) {
+	return r.resolveMultiple(ctx, domain, queryType, upstreamNames, ecs, requestOPT, true)
+}
+
+func (r *Resolver) resolveMultiple(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, string, error) {
 	if len(upstreamNames) == 0 {
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
@@ -264,7 +276,7 @@ func (r *Resolver) resolveMultiple(ctx context.Context, domain string, queryType
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		resp, err := r.resolve(ctx, domain, queryType, name, ecs, recursive)
+		resp, err := r.resolve(ctx, domain, queryType, name, ecs, requestOPT, recursive)
 		if err == nil {
 			return resp, name, nil
 		}
@@ -283,10 +295,15 @@ func (r *Resolver) resolveMultiple(ctx context.Context, domain string, queryType
 // ResolveConcurrent queries all upstreams at once and returns the first valid
 // final response, whatever its RCODE; the remaining queries are canceled.
 func (r *Resolver) ResolveConcurrent(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
-	return r.resolveConcurrent(ctx, domain, queryType, upstreamNames, ecs, true)
+	return r.resolveConcurrent(ctx, domain, queryType, upstreamNames, ecs, nil, true)
 }
 
-func (r *Resolver) resolveConcurrent(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, error) {
+// ResolveConcurrent tries upstreams concurrently while forwarding EDNS options.
+func (r *Resolver) ResolveConcurrentWithEDNS(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, requestOPT *dns.OPT) (*dns.Msg, string, error) {
+	return r.resolveConcurrent(ctx, domain, queryType, upstreamNames, ecs, requestOPT, true)
+}
+
+func (r *Resolver) resolveConcurrent(ctx context.Context, domain string, queryType uint16, upstreamNames []string, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, string, error) {
 	if len(upstreamNames) == 0 {
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
@@ -301,7 +318,7 @@ func (r *Resolver) resolveConcurrent(ctx context.Context, domain string, queryTy
 	respChan := make(chan answer, len(upstreamNames))
 	for _, name := range upstreamNames {
 		go func(upstreamName string) {
-			resp, err := r.resolve(ctx, domain, queryType, upstreamName, ecs, recursive)
+			resp, err := r.resolve(ctx, domain, queryType, upstreamName, ecs, requestOPT, recursive)
 			respChan <- answer{resp, upstreamName, err}
 		}(name)
 	}
@@ -347,11 +364,11 @@ func upstreamFailure(name string, response *dns.Msg, err error) string {
 }
 
 // query performs the actual DNS query based on protocol
-func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, upstream *config.UpstreamDNS, ecs *netip.Prefix, recursive bool) (*dns.Msg, error) {
+func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, upstream *config.UpstreamDNS, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(domain), queryType)
 	msg.RecursionDesired = recursive
-	addECS(msg, ecs)
+	applyEDNS(msg, requestOPT, ecs)
 
 	timeout := time.Duration(upstream.Timeout) * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -395,24 +412,63 @@ func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, u
 		msg = new(dns.Msg)
 		msg.SetQuestion(next, queryType)
 		msg.RecursionDesired = true
-		addECS(msg, ecs)
+		applyEDNS(msg, requestOPT, ecs)
 	}
 }
 
-func addECS(msg *dns.Msg, prefix *netip.Prefix) {
+func applyEDNS(msg *dns.Msg, requestOPT *dns.OPT, prefix *netip.Prefix) {
+	if requestOPT != nil {
+		msg.Extra = append(msg.Extra, dns.Copy(requestOPT))
+	}
+	opt := msg.IsEdns0()
+	if opt != nil {
+		options := opt.Option[:0]
+		for _, option := range opt.Option {
+			if option.Option() != dns.EDNS0SUBNET {
+				options = append(options, option)
+			}
+		}
+		opt.Option = options
+	}
 	if prefix == nil {
 		return
+	}
+	if opt == nil {
+		msg.SetEdns0(1232, false)
+		opt = msg.IsEdns0()
 	}
 	subnet := prefix.Masked()
 	family := uint16(2)
 	if subnet.Addr().Is4() {
 		family = 1
 	}
-	msg.SetEdns0(1232, false)
-	msg.IsEdns0().Option = append(msg.IsEdns0().Option, &dns.EDNS0_SUBNET{
+	opt.Option = append(opt.Option, &dns.EDNS0_SUBNET{
 		Code: dns.EDNS0SUBNET, Family: family, SourceNetmask: uint8(subnet.Bits()),
 		Address: net.IP(subnet.Addr().AsSlice()),
 	})
+}
+
+// EDNSFingerprint identifies the upstream EDNS request semantics, excluding
+// the advertised UDP payload size.
+func EDNSFingerprint(requestOPT *dns.OPT, prefix *netip.Prefix) (string, error) {
+	if requestOPT == nil {
+		return "", nil
+	}
+	msg := new(dns.Msg)
+	applyEDNS(msg, requestOPT, prefix)
+	opt := msg.IsEdns0()
+	if opt == nil {
+		return "", errors.New("EDNS request did not produce an OPT record")
+	}
+	opt.Hdr.Name = "."
+	opt.Hdr.Rrtype = dns.TypeOPT
+	opt.SetUDPSize(1232)
+	wire, err := msg.Pack()
+	if err != nil {
+		return "", fmt.Errorf("encode EDNS cache key: %w", err)
+	}
+	sum := sha256.Sum256(wire)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func (r *Resolver) exchange(ctx context.Context, msg *dns.Msg, upstream *config.UpstreamDNS, timeout time.Duration) (*dns.Msg, error) {
@@ -442,14 +498,21 @@ func (r *Resolver) exchange(ctx context.Context, msg *dns.Msg, upstream *config.
 
 func (r *Resolver) exchangeDNS(ctx context.Context, msg *dns.Msg, address, network string, timeout time.Duration) (*dns.Msg, error) {
 	active := &r.inFlight.udp
-	if network == "tcp" {
+	switch network {
+	case "tcp":
 		active = &r.inFlight.tcp
-	} else if network == "tcp-tls" {
+	case "tcp-tls":
 		active = &r.inFlight.dot
 	}
 	active.Add(1)
 	defer active.Add(-1)
 	client := &dns.Client{Net: network, Timeout: timeout}
+	if opt := msg.IsEdns0(); opt != nil {
+		client.UDPSize = opt.UDPSize()
+		if client.UDPSize < 512 {
+			client.UDPSize = 512
+		}
+	}
 	key := dnsPoolKey{network: network, address: address}
 	for attempt := 0; ; attempt++ {
 		pooled, generation := r.dnsPool.take(key, msg.Id)
@@ -460,9 +523,10 @@ func (r *Resolver) exchangeDNS(ctx context.Context, msg *dns.Msg, address, netwo
 				return nil, fmt.Errorf("%s dial failed for %s: %w", network, address, err)
 			}
 			counter := &r.sockets.udp
-			if network == "tcp" {
+			switch network {
+			case "tcp":
 				counter = &r.sockets.tcp
-			} else if network == "tcp-tls" {
+			case "tcp-tls":
 				counter = &r.sockets.dot
 			}
 			counter.Add(1)

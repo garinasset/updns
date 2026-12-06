@@ -349,14 +349,10 @@ func (s *Server) queryLocal(domain string, queryType uint16, route queryRoute) (
 func (s *Server) discardLocalCache(domain string, queryType uint16) {
 	s.queryMu.Lock()
 	defer s.queryMu.Unlock()
-	if s.cache != nil {
-		key := cacheKeyFor(domain, queryType)
-		if previous, _ := s.cache.Snapshot(key); previous != nil {
-			s.cache.Remove(key)
-			s.wakePreloader()
-			if s.started {
-				s.publishCacheSize()
-			}
+	if s.cache != nil && s.cache.RemoveQuery(domain, queryType) {
+		s.wakePreloader()
+		if s.started {
+			s.publishCacheSize()
 		}
 	}
 }

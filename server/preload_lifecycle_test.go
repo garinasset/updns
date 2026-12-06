@@ -106,6 +106,139 @@ func TestRuleECSCacheAndPreload(t *testing.T) {
 	}
 }
 
+func TestEDNSCachePartitionsByRequestSemantics(t *testing.T) {
+	var calls atomic.Int32
+	received := make(chan *dns.OPT, 16)
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		calls.Add(1)
+		response := new(dns.Msg)
+		response.SetReply(query)
+		response.Answer = []dns.RR{&dns.A{
+			Hdr: dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 100},
+			A:   net.IPv4(192, 0, 2, 1),
+		}}
+		if requestOPT := query.IsEdns0(); requestOPT != nil {
+			received <- dns.Copy(requestOPT).(*dns.OPT)
+			response.SetEdns0(1232, requestOPT.Do())
+			response.IsEdns0().Option = append(response.IsEdns0().Option, &dns.EDNS0_SUBNET{
+				Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24, SourceScope: 24,
+				Address: net.IPv4(198, 51, 100, 0).To4(),
+			})
+		}
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	prefix := netip.MustParsePrefix("198.51.100.0/24")
+	srv.cfg.Rules = []config.Rule{{ID: "fallback", IgnoreDomainMatch: true, Upstreams: []string{"test"}, ECS: &prefix}}
+	queryEDNS := func(opt *dns.OPT) (*QueryResult, error) {
+		return srv.queryFromWithMembershipEDNS("edns-cache.example.", dns.TypeA, "", false, opt)
+	}
+
+	if result, err := srv.Query("edns-cache.example.", dns.TypeA); err != nil || result.CacheHit {
+		t.Fatalf("initial non-EDNS query: result=%v error=%v", result, err)
+	}
+	plainOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1400}}
+	first, err := queryEDNS(plainOPT)
+	if err != nil || first.CacheHit {
+		t.Fatalf("initial EDNS query: result=%v error=%v", first, err)
+	}
+	plainOPT.SetUDPSize(512)
+	second, err := queryEDNS(plainOPT)
+	if err != nil || !second.CacheHit {
+		t.Fatalf("same EDNS semantics with different UDP size: result=%v error=%v", second, err)
+	}
+	foundCachedECS := false
+	for _, rr := range second.Additional {
+		if opt, ok := rr.(*dns.OPT); ok {
+			for _, option := range opt.Option {
+				if ecs, ok := option.(*dns.EDNS0_SUBNET); ok && ecs.SourceNetmask == 24 {
+					foundCachedECS = true
+				}
+			}
+		}
+	}
+	if !foundCachedECS {
+		t.Fatal("cache hit did not retain the upstream ECS response option")
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("upstream calls after same EDNS query = %d, want 2", got)
+	}
+
+	doOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
+	doOPT.SetDo(true)
+	if result, err := queryEDNS(doOPT); err != nil || result.CacheHit {
+		t.Fatalf("initial DO query: result=%v error=%v", result, err)
+	}
+	doOPT.SetUDPSize(4096)
+	if result, err := queryEDNS(doOPT); err != nil || !result.CacheHit {
+		t.Fatalf("repeat DO query: result=%v error=%v", result, err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("upstream calls after DO variant = %d, want 3", got)
+	}
+
+	if result, err := srv.Query("edns-cache.example.", dns.TypeA); err != nil || !result.CacheHit {
+		t.Fatalf("repeat non-EDNS query: result=%v error=%v", result, err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("upstream calls after non-EDNS cache hit = %d, want 3", got)
+	}
+
+	optionOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
+	optionOPT.Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{1}}}
+	if result, err := queryEDNS(optionOPT); err != nil || result.CacheHit {
+		t.Fatalf("initial option query: result=%v error=%v", result, err)
+	}
+	if result, err := queryEDNS(optionOPT); err != nil || !result.CacheHit {
+		t.Fatalf("repeat option query: result=%v error=%v", result, err)
+	}
+	optionOPT.Option[0] = &dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{2}}
+	if result, err := queryEDNS(optionOPT); err != nil || result.CacheHit {
+		t.Fatalf("different option payload: result=%v error=%v", result, err)
+	}
+	if got := calls.Load(); got != 5 {
+		t.Fatalf("upstream calls after option variants = %d, want 5", got)
+	}
+
+	var dnssecEntry *cache.CacheEntry
+	for _, entry := range srv.cache.GetAllEntries() {
+		if entry.RequestOPT != nil && entry.RequestOPT.Do() {
+			dnssecEntry = entry
+			break
+		}
+	}
+	if dnssecEntry == nil {
+		t.Fatal("DNSSEC EDNS variant was not stored in cache")
+	}
+	for len(received) > 0 {
+		<-received
+	}
+	now := time.Now()
+	dnssecEntry.TTL = 100
+	dnssecEntry.CreatedAt = now.Add(-99 * time.Second)
+	dnssecEntry.ExpireTime = now.Add(time.Second)
+	srv.cache.Set(dnssecEntry.CacheKey, dnssecEntry)
+	srv.preloadCacheEntries()
+	select {
+	case preloadOPT := <-received:
+		if !preloadOPT.Do() {
+			t.Fatal("EDNS prefetch did not retain the DO bit")
+		}
+		foundECS := false
+		for _, option := range preloadOPT.Option {
+			if ecs, ok := option.(*dns.EDNS0_SUBNET); ok && ecs.SourceNetmask == 24 {
+				foundECS = true
+			}
+		}
+		if !foundECS {
+			t.Fatal("EDNS prefetch did not retain rule ECS")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("EDNS prefetch did not query upstream")
+	}
+}
+
 func TestCacheRecordTypeSelection(t *testing.T) {
 	var calls atomic.Int32
 	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {

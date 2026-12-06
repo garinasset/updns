@@ -31,6 +31,7 @@ type nonrecursiveKey struct {
 	strategy  config.QueryStrategy
 	ecs       netip.Prefix
 	hasECS    bool
+	edns      string
 }
 
 type nonrecursiveFlight struct {
@@ -40,13 +41,20 @@ type nonrecursiveFlight struct {
 	err      error
 }
 
-func (s *Server) resolveNonRecursiveShared(domain string, queryType uint16, route string, names []string, ecs *netip.Prefix) (*dns.Msg, string, error) {
+func (s *Server) resolveNonRecursiveSharedWithEDNS(domain string, queryType uint16, route string, names []string, ecs *netip.Prefix, requestOPT *dns.OPT) (*dns.Msg, string, error) {
 	key := nonrecursiveKey{
 		domain: domain, queryType: queryType, route: route, upstreams: resolver.UpstreamGroupKey(names),
 		revision: s.resolver.UpstreamRevision(), strategy: s.cfg.QueryStrategy,
 	}
 	if ecs != nil {
 		key.ecs, key.hasECS = *ecs, true
+	}
+	if requestOPT != nil {
+		fingerprint, err := resolver.EDNSFingerprint(requestOPT, ecs)
+		if err != nil {
+			return nil, "", err
+		}
+		key.edns = fingerprint
 	}
 	s.queryMu.Lock()
 	if err := s.ctx.Err(); err != nil {
@@ -66,7 +74,14 @@ func (s *Server) resolveNonRecursiveShared(domain string, queryType uint16, rout
 	s.queryMu.Unlock()
 	if leader {
 		defer s.queryWG.Done()
-		response, upstream, err := s.resolver.ResolveNonRecursive(s.ctx, domain, queryType, names, key.strategy, ecs)
+		var response *dns.Msg
+		var upstream string
+		var err error
+		if requestOPT == nil {
+			response, upstream, err = s.resolver.ResolveNonRecursive(s.ctx, domain, queryType, names, key.strategy, ecs)
+		} else {
+			response, upstream, err = s.resolver.ResolveNonRecursiveWithEDNS(s.ctx, domain, queryType, names, key.strategy, ecs, requestOPT)
+		}
 		s.queryMu.Lock()
 		flight.response, flight.upstream, flight.err = response, upstream, err
 		delete(s.nonrecursiveFlights, key)
@@ -82,8 +97,9 @@ func (s *Server) resolveNonRecursiveShared(domain string, queryType uint16, rout
 }
 
 // queryMu protects registration and commit; network I/O never holds it.
-func (s *Server) startQueryLocked(key, domain string, queryType uint16, client string, own *config.Rule, route string, previous *cache.CacheEntry, epoch uint64, preload bool) *queryFlight {
+func (s *Server) startQueryLocked(key, domain string, queryType uint16, client string, own *config.Rule, route string, previous *cache.CacheEntry, epoch uint64, preload bool, requestOPT *dns.OPT) *queryFlight {
 	ctx, cancel := context.WithCancel(s.ctx)
+	requestOPT = cloneOPT(requestOPT)
 	flight := &queryFlight{done: make(chan struct{}), cancel: cancel, preload: preload, route: route}
 	if s.flights == nil {
 		s.flights = make(map[string]*queryFlight)
@@ -109,7 +125,7 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 			return s.flights[key] == flight &&
 				(s.cache == nil || !cacheable || s.cache.IsCurrent(key, previous, epoch))
 		}
-		result, err := s.resolveQueryForRouteGuarded(ctx, domain, queryType, client, preferred, current, valid)
+		result, err := s.resolveQueryForRouteGuardedEDNS(ctx, domain, queryType, client, preferred, current, valid, requestOPT)
 		s.queryMu.Lock()
 		defer s.queryMu.Unlock()
 		if s.flights[key] != flight && s.ctx.Err() == nil {
@@ -127,10 +143,11 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 			_, cacheableType := s.cacheTypes[queryType]
 			if s.cache != nil && cacheableType {
 				var replacement *cache.CacheEntry
-				if err == nil && result != nil && result.TTL > 0 && !result.LocalAnswer && !isLocalAnswerAction(result.Action) {
+				if err == nil && result != nil && result.TTL > 0 && !result.LocalAnswer && !isLocalAnswerAction(result.Action) && !hasEDNSResponseOptions(result.Additional) {
 					now := time.Now()
 					replacement = &cache.CacheEntry{
 						Query: domain, QueryType: queryType, Answers: result.Records, Authority: result.Authority,
+						Additional: result.Additional, RequestOPT: requestOPT,
 						Upstream: result.UsedUpstream, Rcode: result.Rcode, TTL: result.TTL, Route: result.route,
 						CreatedAt: now, ExpireTime: now.Add(time.Duration(result.TTL) * time.Second),
 					}
@@ -157,15 +174,38 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 	return flight
 }
 
+func hasEDNSResponseOptions(records []dns.RR) bool {
+	for _, rr := range records {
+		opt, ok := rr.(*dns.OPT)
+		if !ok {
+			continue
+		}
+		for _, option := range opt.Option {
+			if _, isECS := option.(*dns.EDNS0_SUBNET); !isECS {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func cloneQueryResult(original *QueryResult) *QueryResult {
 	result := *original
 	result.Answers = append([]string(nil), original.Answers...)
 	result.Records = copyRecords(original.Records)
 	result.Authority = copyRecords(original.Authority)
+	result.Additional = copyRecords(original.Additional)
 	result.IPv4InSets, result.IPv6InSets = maps.Clone(original.IPv4InSets), maps.Clone(original.IPv6InSets)
 	result.IPv4NFTSets = append([]string(nil), original.IPv4NFTSets...)
 	result.IPv6NFTSets = append([]string(nil), original.IPv6NFTSets...)
 	return &result
+}
+
+func cloneOPT(opt *dns.OPT) *dns.OPT {
+	if opt == nil {
+		return nil
+	}
+	return dns.Copy(opt).(*dns.OPT)
 }
 
 func copyRecords(records []dns.RR) []dns.RR {

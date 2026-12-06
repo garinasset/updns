@@ -59,15 +59,26 @@ func (r *Resolver) ClearSelection() {
 
 // ResolveStrategy bypasses group re-evaluation when refreshing a known path.
 func (r *Resolver) ResolveStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, preferred string, ecs *netip.Prefix) (*dns.Msg, string, error) {
-	return r.resolveWithStrategy(ctx, domain, queryType, names, strategy, preferred, ecs, true)
+	return r.resolveWithStrategy(ctx, domain, queryType, names, strategy, preferred, ecs, nil, true)
+}
+
+// ResolveStrategyWithEDNS resolves a query while forwarding its EDNS options.
+func (r *Resolver) ResolveStrategyWithEDNS(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, preferred string, ecs *netip.Prefix, requestOPT *dns.OPT) (*dns.Msg, string, error) {
+	return r.resolveWithStrategy(ctx, domain, queryType, names, strategy, preferred, ecs, requestOPT, true)
 }
 
 // ResolveNonRecursive forwards a non-recursive query without following referrals or CNAMEs.
 func (r *Resolver) ResolveNonRecursive(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, ecs *netip.Prefix) (*dns.Msg, string, error) {
-	return r.resolveWithStrategy(ctx, domain, queryType, names, strategy, "", ecs, false)
+	return r.resolveWithStrategy(ctx, domain, queryType, names, strategy, "", ecs, nil, false)
 }
 
-func (r *Resolver) resolveWithStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, preferred string, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, error) {
+// ResolveNonRecursiveWithEDNS forwards a query and its EDNS options without
+// following referrals or CNAMEs.
+func (r *Resolver) ResolveNonRecursiveWithEDNS(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, ecs *netip.Prefix, requestOPT *dns.OPT) (*dns.Msg, string, error) {
+	return r.resolveWithStrategy(ctx, domain, queryType, names, strategy, "", ecs, requestOPT, false)
+}
+
+func (r *Resolver) resolveWithStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, preferred string, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, string, error) {
 	if !strategy.Valid() {
 		return nil, "", fmt.Errorf("invalid query strategy %q", strategy)
 	}
@@ -75,7 +86,7 @@ func (r *Resolver) resolveWithStrategy(ctx context.Context, domain string, query
 		return nil, "", fmt.Errorf("no upstreams specified")
 	}
 	if slices.Contains(names, preferred) {
-		response, err := r.resolve(ctx, domain, queryType, preferred, ecs, recursive)
+		response, err := r.resolve(ctx, domain, queryType, preferred, ecs, requestOPT, recursive)
 		if err == nil {
 			return response, preferred, nil
 		}
@@ -86,7 +97,7 @@ func (r *Resolver) resolveWithStrategy(ctx context.Context, domain string, query
 		if len(remaining) == 0 {
 			return nil, "", allUpstreamsFailed(domain, []string{upstreamFailure(preferred, response, err)}, notReady(preferred, err))
 		}
-		fallback, winner, fallbackErr := r.resolveStrategy(ctx, domain, queryType, remaining, strategy, ecs, recursive)
+		fallback, winner, fallbackErr := r.resolveStrategy(ctx, domain, queryType, remaining, strategy, ecs, requestOPT, recursive)
 		if fallbackErr != nil {
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
@@ -96,26 +107,26 @@ func (r *Resolver) resolveWithStrategy(ctx context.Context, domain string, query
 		}
 		return fallback, winner, nil
 	}
-	return r.resolveStrategy(ctx, domain, queryType, names, strategy, ecs, recursive)
+	return r.resolveStrategy(ctx, domain, queryType, names, strategy, ecs, requestOPT, recursive)
 }
 
-func (r *Resolver) resolveStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, error) {
+func (r *Resolver) resolveStrategy(ctx context.Context, domain string, queryType uint16, names []string, strategy config.QueryStrategy, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, string, error) {
 	switch strategy {
 	case config.StrategyStrict:
-		return r.resolveMultiple(ctx, domain, queryType, names, ecs, recursive)
+		return r.resolveMultiple(ctx, domain, queryType, names, ecs, requestOPT, recursive)
 	case config.StrategyConcurrent:
-		return r.resolveConcurrent(ctx, domain, queryType, names, ecs, recursive)
+		return r.resolveConcurrent(ctx, domain, queryType, names, ecs, requestOPT, recursive)
 	default:
-		return r.resolveOptimal(ctx, domain, queryType, names, ecs, recursive)
+		return r.resolveOptimal(ctx, domain, queryType, names, ecs, requestOPT, recursive)
 	}
 }
 
-func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType uint16, names []string, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, error) {
+func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType uint16, names []string, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	if len(names) == 1 {
-		return r.resolveMultiple(ctx, domain, queryType, names, ecs, recursive)
+		return r.resolveMultiple(ctx, domain, queryType, names, ecs, requestOPT, recursive)
 	}
 	key := UpstreamGroupKey(names)
 	if !recursive {
@@ -143,7 +154,7 @@ func (r *Resolver) resolveOptimal(ctx context.Context, domain string, queryType 
 		r.mu.RUnlock()
 		delay = selectionDelay(latency, delay)
 	}
-	response, winner, elapsed, competed, err := r.resolveTimed(ctx, domain, queryType, names, preferred, delay, ecs, recursive)
+	response, winner, elapsed, competed, err := r.resolveTimed(ctx, domain, queryType, names, preferred, delay, ecs, requestOPT, recursive)
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
@@ -173,7 +184,7 @@ func selectionDelay(latency, timeout time.Duration) time.Duration {
 
 // resolveTimed retains the original request when the delay triggers hedging.
 // Each response carries latency measured from its own upstream request start.
-func (r *Resolver) resolveTimed(ctx context.Context, domain string, queryType uint16, names []string, preferred string, delay time.Duration, ecs *netip.Prefix, recursive bool) (*dns.Msg, string, time.Duration, bool, error) {
+func (r *Resolver) resolveTimed(ctx context.Context, domain string, queryType uint16, names []string, preferred string, delay time.Duration, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, string, time.Duration, bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {
@@ -189,7 +200,7 @@ func (r *Resolver) resolveTimed(ctx context.Context, domain string, queryType ui
 			pending++
 			go func(name string) {
 				start := time.Now()
-				response, err := r.resolve(ctx, domain, queryType, name, ecs, recursive)
+				response, err := r.resolve(ctx, domain, queryType, name, ecs, requestOPT, recursive)
 				answers <- answer{response, name, time.Since(start), err}
 			}(name)
 		}
