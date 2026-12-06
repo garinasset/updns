@@ -147,6 +147,12 @@ func TestStatusRankingColumnsAdaptToTerminalWidth(t *testing.T) {
 	}
 }
 
+func TestCacheProfileLabelForNonEDNS(t *testing.T) {
+	if got := cacheProfileLabel(cache.EntryStatus{}); got != "STD" {
+		t.Fatalf("non-EDNS profile = %q, want STD", got)
+	}
+}
+
 func TestStatusFrameRankingRightPadding(t *testing.T) {
 	maxHitWidth := uniseg.StringWidth(fmt.Sprint(math.MaxInt))
 	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + rankingColumnGap*2 + rankingProfileWidth + maxHitWidth + rankingRightPadding + 3

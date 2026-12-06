@@ -177,7 +177,7 @@ func TestStatusEntriesSeparateEDNSProfiles(t *testing.T) {
 	for _, entry := range c.StatusEntries() {
 		profiles[entry.Profile] = true
 	}
-	for _, want := range []string{"-", "EDNS#1", "EDNS#2", "EDNS+DO"} {
+	for _, want := range []string{"STD", "EDNS#1", "EDNS#2", "EDNS+DO"} {
 		if !profiles[want] {
 			t.Errorf("cache status profiles = %v, missing %q", profiles, want)
 		}

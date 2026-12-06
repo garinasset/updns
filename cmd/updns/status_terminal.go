@@ -469,7 +469,7 @@ func cacheProfileLabel(entry cache.EntryStatus) string {
 	if entry.EDNS {
 		return "EDNS"
 	}
-	return "-"
+	return "STD"
 }
 
 func statusProfileWidth(entries []cache.EntryStatus) int {

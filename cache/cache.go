@@ -448,7 +448,7 @@ func (c *Cache) StatusEntries() []EntryStatus {
 	variants := make(map[profileGroup][]int)
 	for _, n := range c.entries {
 		entry := EntryStatus{Domain: n.entry.Query, QueryType: n.entry.QueryType, HitCount: n.entry.HitCount}
-		entry.Profile = "-"
+		entry.Profile = "STD"
 		if n.entry.RequestOPT != nil {
 			entry.EDNS = true
 			entry.DNSSEC = n.entry.RequestOPT.Do()
