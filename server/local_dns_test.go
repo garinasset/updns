@@ -236,7 +236,7 @@ func TestLocalManySourcesReload(t *testing.T) {
 	local.settings.HostsDirs = []string{dir}
 	for i := 0; i < 10; i++ {
 		path := filepath.Join(dir, fmt.Sprintf("host-%02d", i))
-		if err := os.WriteFile(path, []byte(fmt.Sprintf("192.0.2.%d host%d\n", i+1, i)), 0600); err != nil {
+		if err := os.WriteFile(path, fmt.Appendf(nil, "192.0.2.%d host%d\n", i+1, i), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -277,8 +277,7 @@ func BenchmarkLocalDNSUnchanged(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if _, _, err := local.lookup("absent.example.", dns.TypeA); err != nil {
 			b.Fatal(err)
 		}
