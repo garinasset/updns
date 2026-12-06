@@ -13,6 +13,7 @@ import (
 
 	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/logging"
+	"github.com/garinasset/updns/resolver"
 	"github.com/miekg/dns"
 )
 
@@ -64,13 +65,14 @@ func DomainListControl(action, name string) ([]DomainListStatus, error) {
 }
 
 type ServiceStatus struct {
-	Port          int                 `json:"port"`
-	CacheEnabled  bool                `json:"cache_enabled"`
-	CacheSize     int                 `json:"cache_size"`
-	CacheTypes    []uint16            `json:"cache_types"`
-	CachePrefetch bool                `json:"cache_prefetch"`
-	Entries       int                 `json:"entries"`
-	Ranking       []cache.EntryStatus `json:"ranking"`
+	Port          int                       `json:"port"`
+	Sockets       *resolver.UpstreamSockets `json:"sockets,omitempty"`
+	CacheEnabled  bool                      `json:"cache_enabled"`
+	CacheSize     int                       `json:"cache_size"`
+	CacheTypes    []uint16                  `json:"cache_types"`
+	CachePrefetch bool                      `json:"cache_prefetch"`
+	Entries       int                       `json:"entries"`
+	Ranking       []cache.EntryStatus       `json:"ranking"`
 }
 
 func RunningServiceStatus(all bool) (*ServiceStatus, error) {
@@ -112,8 +114,9 @@ func readServiceStatusWithin(path string, all bool, timeout time.Duration) (*Ser
 }
 
 func (s *Server) status(all bool) *ServiceStatus {
+	sockets := s.resolver.UpstreamSockets()
 	status := &ServiceStatus{
-		Port: s.cfg.Port, CacheEnabled: s.cache != nil,
+		Port: s.cfg.Port, Sockets: &sockets, CacheEnabled: s.cache != nil,
 		CacheSize: s.cfg.CacheSize, CacheTypes: append([]uint16(nil), s.cfg.CacheRR...),
 		CachePrefetch: s.cache != nil && s.cfg.CachePrefetch,
 	}

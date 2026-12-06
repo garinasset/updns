@@ -55,6 +55,7 @@ type Resolver struct {
 	upstreams  map[string]*config.UpstreamDNS
 	timeout    time.Duration
 	httpClient *http.Client
+	sockets    socketCounters
 
 	healthMu       sync.Mutex
 	down           map[string]*upstreamHealth
@@ -67,15 +68,25 @@ type Resolver struct {
 
 // NewResolver creates a new resolver
 func NewResolver(timeout time.Duration) *Resolver {
-	return &Resolver{
+	r := &Resolver{
 		upstreams:  make(map[string]*config.UpstreamDNS),
 		timeout:    timeout,
-		httpClient: http.DefaultClient,
 		down:       make(map[string]*upstreamHealth),
 		now:        time.Now,
 		pause:      unreachablePause,
 		selections: make(map[string]*selection),
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return trackSocket(conn, &r.sockets.doh), nil
+	}
+	r.httpClient = &http.Client{Transport: transport}
+	return r
 }
 
 // RegisterUpstream registers an upstream DNS server
@@ -383,17 +394,17 @@ func (r *Resolver) exchange(ctx context.Context, msg *dns.Msg, upstream *config.
 	var err error
 	switch upstream.Protocol {
 	case "tcp", "TCP":
-		resp, err = exchangeDNS(ctx, msg, withDefaultPort(upstream.Address, "53"), "tcp", timeout)
+		resp, err = r.exchangeDNS(ctx, msg, withDefaultPort(upstream.Address, "53"), "tcp", timeout)
 	case "dot", "DOT":
-		resp, err = exchangeDNS(ctx, msg, withDefaultPort(upstream.Address, "853"), "tcp-tls", timeout)
+		resp, err = r.exchangeDNS(ctx, msg, withDefaultPort(upstream.Address, "853"), "tcp-tls", timeout)
 	case "doh", "DOH":
 		resp, err = r.queryDoH(ctx, msg, upstream.Address)
 	default:
 		address := withDefaultPort(upstream.Address, "53")
-		resp, err = exchangeDNS(ctx, msg, address, "udp", timeout)
+		resp, err = r.exchangeDNS(ctx, msg, address, "udp", timeout)
 		if err == nil && resp.Truncated {
 			if err = validateReply(msg, resp); err == nil {
-				resp, err = exchangeDNS(ctx, msg, address, "tcp", timeout)
+				resp, err = r.exchangeDNS(ctx, msg, address, "tcp", timeout)
 			}
 		}
 	}
@@ -403,16 +414,30 @@ func (r *Resolver) exchange(ctx context.Context, msg *dns.Msg, upstream *config.
 	return resp, nil
 }
 
-func exchangeDNS(ctx context.Context, msg *dns.Msg, address, network string, timeout time.Duration) (*dns.Msg, error) {
+func (r *Resolver) exchangeDNS(ctx context.Context, msg *dns.Msg, address, network string, timeout time.Duration) (*dns.Msg, error) {
 	client := &dns.Client{Net: network, Timeout: timeout}
 	conn, err := client.DialContext(ctx, address)
 	if err != nil {
 		return nil, fmt.Errorf("%s dial failed for %s: %w", network, address, err)
 	}
-	defer conn.Close()
+	counter := &r.sockets.udp
+	if network == "tcp" {
+		counter = &r.sockets.tcp
+	} else if network == "tcp-tls" {
+		counter = &r.sockets.dot
+	}
+	counter.Add(1)
+	var once sync.Once
+	closeConn := func() {
+		once.Do(func() {
+			conn.Close()
+			counter.Add(-1)
+		})
+	}
+	defer closeConn()
 	// This DNS library applies context deadlines but does not interrupt an
 	// established connection on cancellation.
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	stop := context.AfterFunc(ctx, closeConn)
 	defer stop()
 	resp, _, err := client.ExchangeWithConnContext(ctx, msg, conn)
 	var netErr net.Error

@@ -437,6 +437,7 @@ func (s *Server) Stop() error {
 	}
 	s.queryMu.Unlock()
 	s.queryWG.Wait()
+	s.resolver.CloseIdleConnections()
 	if s.cache != nil {
 		s.cache.Stop()
 	}

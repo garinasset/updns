@@ -8,6 +8,7 @@ import (
 
 	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/config"
+	"github.com/garinasset/updns/resolver"
 	"github.com/garinasset/updns/server"
 	"github.com/miekg/dns"
 )
@@ -189,13 +190,17 @@ func TestWriteStatusOutput(t *testing.T) {
 		CacheTypes: []uint16{dns.TypeA, dns.TypeHTTPS, 65400}, CachePrefetch: true, Entries: 12,
 		Ranking: []cache.EntryStatus{{Domain: "example.com.", QueryType: dns.TypeHTTPS, HitCount: 42}},
 	}
+	status.Sockets = &resolver.UpstreamSockets{UDP: 1, TCP: 2, DoT: 3, DoH: 4}
 	var output bytes.Buffer
 	writeStatusOutput(&output, status)
 	text := output.String()
-	for _, want := range []string{"Status       : Running", "Listen       : :53 UDP / TCP", "Entries      : 12 / 2048",
+	for _, want := range []string{"Status       : Running", "Listen       : :53 UDP / TCP", "Sockets      : UDP 1 / TCP 2 / DoT 3 / DoH 4", "Entries      : 12 / 2048",
 		"Record Types : A, HTTPS, TYPE65400", "Prefetch     : Enabled", "example.com.", "HTTPS", "42", "Showing 1 of 12 entries"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status output does not contain %q:\n%s", want, text)
+		}
+		if strings.Index(text, "Listen") > strings.Index(text, "Sockets") || strings.Index(text, "Sockets") > strings.Index(text, "CACHE") {
+			t.Errorf("sockets must follow listen in SERVICE:\n%s", text)
 		}
 	}
 	if strings.Index(text, "Record Types") > strings.Index(text, "Prefetch") {
@@ -206,7 +211,7 @@ func TestWriteStatusOutput(t *testing.T) {
 func TestWriteStatusOutputEmptyCache(t *testing.T) {
 	var output bytes.Buffer
 	writeStatusOutput(&output, &server.ServiceStatus{Port: 53})
-	for _, want := range []string{"Status       : Disabled", "Prefetch     : Disabled", "(none)", "Showing 0 of 0 entries"} {
+	for _, want := range []string{"Sockets      : Unavailable", "Status       : Disabled", "Prefetch     : Disabled", "(none)", "Showing 0 of 0 entries"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q: %s", want, output.String())
 		}

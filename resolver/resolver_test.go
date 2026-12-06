@@ -502,7 +502,8 @@ func TestDNSDeadlineWaitsForContext(t *testing.T) {
 			msg := new(dns.Msg)
 			msg.SetQuestion("www.example.", dns.TypeA)
 			done := make(chan error, 1)
-			go func() { _, err := exchangeDNS(ctx, msg, address, network, time.Second); done <- err }()
+			r := NewResolver(0)
+			go func() { _, err := r.exchangeDNS(ctx, msg, address, network, time.Second); done <- err }()
 			select {
 			case <-started:
 			case <-time.After(time.Second):

@@ -318,6 +318,7 @@ func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {
 	writeSection(out, "SERVICE")
 	writeField(out, "Status", "Running")
 	writeField(out, "Listen", fmt.Sprintf(":%d UDP / TCP", status.Port))
+	writeField(out, "Sockets", formatSockets(status))
 	writeSection(out, "CACHE")
 	writeField(out, "Status", enabledText(status.CacheEnabled))
 	writeField(out, "Entries", fmt.Sprintf("%d / %d", status.Entries, status.CacheSize))
@@ -325,6 +326,7 @@ func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {
 	for _, queryType := range status.CacheTypes {
 		types = append(types, dns.Type(queryType).String())
 	}
+
 	if len(types) == 0 {
 		types = append(types, "(none)")
 	}
@@ -348,6 +350,14 @@ func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {
 	fmt.Fprintln(out, "│")
 	writeBoxBottom(out)
 	fmt.Fprintln(out)
+}
+
+func formatSockets(status *server.ServiceStatus) string {
+	s := status.Sockets
+	if s == nil {
+		return "Unavailable"
+	}
+	return fmt.Sprintf("UDP %d / TCP %d / DoT %d / DoH %d", s.UDP, s.TCP, s.DoT, s.DoH)
 }
 
 func enabledText(enabled bool) string {

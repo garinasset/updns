@@ -541,6 +541,45 @@ func TestStatusWithCacheDisabled(t *testing.T) {
 	}
 }
 
+func TestControlStatusReportsLiveUpstreamSockets(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "updns-sockets-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(dir) })
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		close(started)
+		<-release
+		writeFlightAnswer(t, w, query)
+	})
+	defer close(release)
+	srv.cfg.Port = 0
+	srv.controlSocketPath = filepath.Join(dir, "updns.sock")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.Query("sockets.example.", dns.TypeA)
+		done <- err
+	}()
+	<-started
+	status, err := readServiceStatus(srv.controlSocketPath, false)
+	if err != nil || status.Sockets == nil || status.Sockets.UDP != 1 || status.Sockets.TCP != 0 || status.Sockets.DoT != 0 || status.Sockets.DoH != 0 {
+		t.Fatalf("active sockets: status=%+v error=%v", status, err)
+	}
+	release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	status, err = readServiceStatus(srv.controlSocketPath, false)
+	if err != nil || status.Sockets == nil || status.Sockets.UDP != 0 {
+		t.Fatalf("completed sockets: status=%+v error=%v", status, err)
+	}
+}
+
 func TestStopRemovesCacheStatusFile(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Port = 0
