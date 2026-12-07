@@ -8,7 +8,6 @@ import (
 
 	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/config"
-	"github.com/garinasset/updns/resolver"
 	"github.com/garinasset/updns/server"
 	"github.com/miekg/dns"
 )
@@ -193,20 +192,18 @@ func TestWriteStatusOutput(t *testing.T) {
 			Domain: "example.com.", QueryType: dns.TypeHTTPS, HitCount: 42,
 		}},
 	}
-	status.Sockets = &resolver.UpstreamSockets{UDP: 1, TCP: 2, DoT: 3, DoH: 4}
-	status.InFlight = &resolver.UpstreamQueries{UDP: 4, TCP: 0, DoT: 1, DoH: 8}
 	var output bytes.Buffer
 	writeStatusOutput(&output, status)
 	text := output.String()
-	for _, want := range []string{"Status       : Running", "Listen       : :53 UDP / TCP", "Sockets      : UDP 1 / TCP 2 / DoT 3 / DoH 4", "In-Flight    : UDP 4 / TCP 0 / DoT 1 / DoH 8", "Entries      : 12 / 2048",
+	for _, want := range []string{"Status       : Running", "Listen       : :53 UDP / TCP", "Entries      : 12 / 2048",
 		"Record Types : A, HTTPS, TYPE65400", "Prefetch     : Enabled", "example.com.", "TYPE", "HIT COUNT",
 		"HTTPS", "42", "Showing 1 of 12 entries"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status output does not contain %q:\n%s", want, text)
 		}
-		if strings.Index(text, "Listen") > strings.Index(text, "Sockets") || strings.Index(text, "Sockets") > strings.Index(text, "In-Flight") || strings.Index(text, "In-Flight") > strings.Index(text, "CACHE") {
-			t.Errorf("upstream counts must follow listen in SERVICE:\n%s", text)
-		}
+	}
+	if strings.Contains(text, "Sockets") || strings.Contains(text, "In-Flight") {
+		t.Errorf("removed upstream counts still displayed:\n%s", text)
 	}
 	ranking := text[strings.Index(text, "CACHE HIT RANKING"):]
 	if strings.Contains(ranking, "PROFILE") || strings.Index(ranking, "TYPE") > strings.Index(ranking, "HIT COUNT") {
@@ -224,7 +221,7 @@ func TestWriteStatusOutput(t *testing.T) {
 func TestWriteStatusOutputEmptyCache(t *testing.T) {
 	var output bytes.Buffer
 	writeStatusOutput(&output, &server.ServiceStatus{Port: 53})
-	for _, want := range []string{"Sockets      : Unavailable", "In-Flight    : Unavailable", "Status       : Disabled", "Prefetch     : Disabled", "(none)", "Showing 0 of 0 entries"} {
+	for _, want := range []string{"Status       : Disabled", "Prefetch     : Disabled", "(none)", "Showing 0 of 0 entries"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q: %s", want, output.String())
 		}

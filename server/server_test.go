@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/garinasset/updns/cache"
 	"github.com/garinasset/updns/config"
-	"github.com/garinasset/updns/resolver"
 	"github.com/miekg/dns"
 )
 
@@ -543,6 +543,21 @@ func TestStatusWithCacheDisabled(t *testing.T) {
 	if status.CacheEnabled || status.CachePrefetch || status.Entries != 0 || len(status.Ranking) != 0 {
 		t.Fatalf("unexpected disabled-cache status: %#v", status)
 	}
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"sockets"`) || strings.Contains(string(data), `"in_flight"`) {
+		t.Fatalf("removed fields in status: %s", data)
+	}
+}
+
+func TestStatusDecodesLegacyUpstreamCounts(t *testing.T) {
+	var response controlResponse
+	err := json.Unmarshal([]byte(`{"status":{"port":153,"sockets":{"udp":2},"in_flight":{"udp":1}}}`), &response)
+	if err != nil || response.Status == nil || response.Status.Port != 153 {
+		t.Fatalf("legacy status = %#v, error = %v", response.Status, err)
+	}
 }
 
 func TestStatusTopRankingMatchesFullRankingWithTypeTies(t *testing.T) {
@@ -571,51 +586,6 @@ func TestCacheKeyForPreservesDecimalQueryType(t *testing.T) {
 		if got := cacheKeyFor("example.", queryType); got != want {
 			t.Errorf("cache key = %q, want %q", got, want)
 		}
-	}
-}
-
-func TestControlStatusReportsLiveUpstreamSockets(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "updns-sockets-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(dir) })
-	started := make(chan struct{})
-	release := make(chan struct{})
-	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
-		close(started)
-		<-release
-		writeFlightAnswer(t, w, query)
-	})
-	defer close(release)
-	srv.cfg.Port = 0
-	srv.controlSocketPath = filepath.Join(dir, "updns.sock")
-	if err := srv.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := srv.Query("sockets.example.", dns.TypeA)
-		done <- err
-	}()
-	<-started
-	status, err := readServiceStatus(srv.controlSocketPath, false)
-	if err != nil || status.Sockets == nil || status.Sockets.UDP != 1 || status.Sockets.TCP != 0 || status.Sockets.DoT != 0 || status.Sockets.DoH != 0 {
-		t.Fatalf("active sockets: status=%+v error=%v", status, err)
-	}
-	if status.InFlight == nil || status.InFlight.UDP != 1 {
-		t.Fatalf("active queries: %+v", status.InFlight)
-	}
-	release <- struct{}{}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	status, err = readServiceStatus(srv.controlSocketPath, false)
-	if err != nil || status.Sockets == nil || status.Sockets.UDP != 1 {
-		t.Fatalf("completed sockets: status=%+v error=%v", status, err)
-	}
-	if status.InFlight == nil || *status.InFlight != (resolver.UpstreamQueries{}) {
-		t.Fatalf("completed queries: %+v", status.InFlight)
 	}
 }
 

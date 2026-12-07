@@ -809,9 +809,6 @@ func TestResolveCancellationInterruptsTLSHandshake(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("TLS handshake did not start")
 	}
-	if got := r.UpstreamQueries(); got.DoT != 1 {
-		t.Fatalf("DoT queries during handshake = %+v", got)
-	}
 	cancel()
 	select {
 	case err := <-done:
@@ -820,9 +817,6 @@ func TestResolveCancellationInterruptsTLSHandshake(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("TLS handshake was not canceled")
-	}
-	if got := r.UpstreamQueries(); got != (UpstreamQueries{}) {
-		t.Fatalf("queries after TLS cancellation = %+v", got)
 	}
 	select {
 	case err := <-closed:

@@ -79,8 +79,6 @@ type Resolver struct {
 	upstreamRevision uint64
 	timeout          time.Duration
 	httpClient       *http.Client
-	sockets          protocolCounters
-	inFlight         protocolCounters
 	dnsPool          dnsConnectionPool
 
 	healthMu       sync.RWMutex
@@ -103,14 +101,6 @@ func NewResolver(timeout time.Duration) *Resolver {
 		selections: make(map[string]*selection),
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	dial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		return trackSocket(conn, &r.sockets.doh), nil
-	}
 	r.httpClient = &http.Client{Transport: transport}
 	return r
 }
@@ -533,15 +523,6 @@ func (r *Resolver) exchange(ctx context.Context, msg *dns.Msg, upstream *config.
 }
 
 func (r *Resolver) exchangeDNS(ctx context.Context, msg *dns.Msg, address, network string, timeout time.Duration) (*dns.Msg, error) {
-	active := &r.inFlight.udp
-	switch network {
-	case "tcp":
-		active = &r.inFlight.tcp
-	case "tcp-tls":
-		active = &r.inFlight.dot
-	}
-	active.Add(1)
-	defer active.Add(-1)
 	client := &dns.Client{Net: network, Timeout: timeout}
 	if opt := msg.IsEdns0(); opt != nil {
 		client.UDPSize = opt.UDPSize()
@@ -558,19 +539,10 @@ func (r *Resolver) exchangeDNS(ctx context.Context, msg *dns.Msg, address, netwo
 			if err != nil {
 				return nil, fmt.Errorf("%s dial failed for %s: %w", network, address, err)
 			}
-			counter := &r.sockets.udp
-			switch network {
-			case "tcp":
-				counter = &r.sockets.tcp
-			case "tcp-tls":
-				counter = &r.sockets.dot
-			}
-			counter.Add(1)
 			var once sync.Once
 			pooled = &pooledDNSConn{conn: conn, key: key, created: time.Now(), close: func() {
 				once.Do(func() {
 					conn.Close()
-					counter.Add(-1)
 				})
 			}}
 		}
@@ -615,8 +587,6 @@ func (r *Resolver) exchangeDNS(ctx context.Context, msg *dns.Msg, address, netwo
 
 // queryDoH performs DNS resolution over HTTPS (DoH)
 func (r *Resolver) queryDoH(ctx context.Context, msg *dns.Msg, address string) (*dns.Msg, error) {
-	r.inFlight.doh.Add(1)
-	defer r.inFlight.doh.Add(-1)
 	endpoint, err := url.Parse(address)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
 		return nil, fmt.Errorf("invalid DoH URL %q", address)

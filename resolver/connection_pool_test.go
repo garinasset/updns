@@ -45,9 +45,10 @@ func TestDNSConnectionReuseAndUDPIDs(t *testing.T) {
 					t.Fatal("UDP connection reused a previous transaction ID")
 				}
 			}
+			idle := r.dnsPool.idle[key][0].conn
 			r.CloseIdleConnections()
-			if got := r.UpstreamSockets(); got != (UpstreamSockets{}) {
-				t.Fatalf("idle socket not closed: %+v", got)
+			if _, err := idle.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("idle connection not closed: %v", err)
 			}
 		})
 	}

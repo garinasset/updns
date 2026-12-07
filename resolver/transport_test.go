@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -13,55 +14,7 @@ import (
 	"github.com/miekg/dns"
 )
 
-func TestSocketCountsDNSCancellation(t *testing.T) {
-	for _, protocol := range []string{"udp", "tcp"} {
-		t.Run(protocol, func(t *testing.T) {
-			started := make(chan struct{})
-			release := make(chan struct{})
-			defer close(release)
-			address := startDNSUpstream(t, protocol, "127.0.0.1:0", func(dns.ResponseWriter, *dns.Msg) {
-				close(started)
-				<-release
-			})
-			r := NewResolver(0)
-			if err := r.RegisterUpstream(&config.UpstreamDNS{Name: "test", Protocol: protocol, Address: address, Timeout: 5}); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() {
-				_, err := r.Resolve(ctx, "www.example.", dns.TypeA, "test", nil)
-				done <- err
-			}()
-			<-started
-			want := UpstreamSockets{}
-			if protocol == "udp" {
-				want.UDP = 1
-			} else {
-				want.TCP = 1
-			}
-			if got := r.UpstreamSockets(); got != want {
-				t.Fatalf("active sockets = %+v, want %+v", got, want)
-			}
-			if got := r.UpstreamQueries(); got != want {
-				t.Fatalf("active queries = %+v, want %+v", got, want)
-			}
-			cancel()
-			if err := <-done; !errors.Is(err, context.Canceled) {
-				t.Fatalf("resolve error = %v", err)
-			}
-			if got := r.UpstreamSockets(); got != (UpstreamSockets{}) {
-				t.Fatalf("sockets after cancellation = %+v", got)
-			}
-			if got := r.UpstreamQueries(); got != (UpstreamQueries{}) {
-				t.Fatalf("queries after cancellation = %+v", got)
-			}
-		})
-	}
-}
-
-func TestInFlightUDPTruncationSwitchesToTCP(t *testing.T) {
+func TestUDPTruncationSwitchesToTCP(t *testing.T) {
 	udpStarted, tcpStarted := make(chan struct{}), make(chan struct{})
 	udpRelease, tcpRelease := make(chan struct{}), make(chan struct{})
 	defer close(udpRelease)
@@ -90,25 +43,17 @@ func TestInFlightUDPTruncationSwitchesToTCP(t *testing.T) {
 		done <- err
 	}()
 	<-udpStarted
-	if got := r.UpstreamQueries(); got != (UpstreamQueries{UDP: 1}) {
-		t.Fatalf("UDP phase = %+v", got)
-	}
 	udpRelease <- struct{}{}
 	<-tcpStarted
-	if got := r.UpstreamQueries(); got != (UpstreamQueries{TCP: 1}) {
-		t.Fatalf("TCP phase = %+v", got)
-	}
 	tcpRelease <- struct{}{}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if got := r.UpstreamQueries(); got != (UpstreamQueries{}) {
-		t.Fatalf("after retry = %+v", got)
-	}
 }
 
-func TestInFlightDoHHTTP2CountsQueriesNotSockets(t *testing.T) {
+func TestDoHHTTP2ConcurrentReuse(t *testing.T) {
 	var calls atomic.Int32
+	var connections atomic.Int32
 	started := make(chan int, 2)
 	release := make(chan struct{})
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -129,6 +74,11 @@ func TestInFlightDoHHTTP2CountsQueriesNotSockets(t *testing.T) {
 		_, _ = w.Write(wire)
 	}))
 	s.EnableHTTP2 = true
+	s.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
 	s.StartTLS()
 	defer s.Close()
 	defer close(release)
@@ -152,11 +102,8 @@ func TestInFlightDoHHTTP2CountsQueriesNotSockets(t *testing.T) {
 	if first, second := <-started, <-started; first != 2 || second != 2 {
 		t.Fatalf("HTTP versions = %d, %d", first, second)
 	}
-	if got := r.UpstreamSockets(); got.DoH != 1 {
-		t.Fatalf("DoH sockets = %+v", got)
-	}
-	if got := r.UpstreamQueries(); got != (UpstreamQueries{DoH: 2}) {
-		t.Fatalf("DoH queries = %+v", got)
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("DoH connections = %d, want 1", got)
 	}
 	release <- struct{}{}
 	release <- struct{}{}
@@ -165,11 +112,8 @@ func TestInFlightDoHHTTP2CountsQueriesNotSockets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := r.UpstreamQueries(); got != (UpstreamQueries{}) {
-		t.Fatalf("after completion = %+v", got)
-	}
 }
-func TestInFlightDoHFailureAndCancellation(t *testing.T) {
+func TestDoHFailureAndCancellation(t *testing.T) {
 	for _, cancelRequest := range []bool{false, true} {
 		t.Run(map[bool]string{false: "http-429", true: "cancel"}[cancelRequest], func(t *testing.T) {
 			started := make(chan struct{})
@@ -199,9 +143,6 @@ func TestInFlightDoHFailureAndCancellation(t *testing.T) {
 				done <- err
 			}()
 			<-started
-			if got := r.UpstreamQueries(); got != (UpstreamQueries{DoH: 1}) {
-				t.Fatalf("active DoH queries = %+v", got)
-			}
 			if cancelRequest {
 				cancel()
 			} else {
@@ -210,14 +151,11 @@ func TestInFlightDoHFailureAndCancellation(t *testing.T) {
 			if err := <-done; err == nil || cancelRequest && !errors.Is(err, context.Canceled) {
 				t.Fatalf("query error = %v", err)
 			}
-			if got := r.UpstreamQueries(); got != (UpstreamQueries{}) {
-				t.Fatalf("queries after failure = %+v", got)
-			}
 		})
 	}
 }
 
-func TestSocketCountsDoHReuse(t *testing.T) {
+func TestDoHConnectionReuse(t *testing.T) {
 	for _, http2 := range []bool{false, true} {
 		name := "http1"
 		if http2 {
@@ -225,6 +163,7 @@ func TestSocketCountsDoHReuse(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int32
+			var connections, closed atomic.Int32
 			started := make(chan int, 1)
 			release := make(chan struct{})
 			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -245,6 +184,14 @@ func TestSocketCountsDoHReuse(t *testing.T) {
 				_, _ = w.Write(wire)
 			}))
 			s.EnableHTTP2 = http2
+			s.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				switch state {
+				case http.StateNew:
+					connections.Add(1)
+				case http.StateClosed:
+					closed.Add(1)
+				}
+			}
 			s.StartTLS()
 			defer s.Close()
 			defer close(release)
@@ -257,12 +204,6 @@ func TestSocketCountsDoHReuse(t *testing.T) {
 			if _, err := r.Resolve(context.Background(), "one.example.", dns.TypeA, "doh", nil); err != nil {
 				t.Fatal(err)
 			}
-			if got := r.UpstreamSockets(); got.DoH != 1 {
-				t.Fatalf("idle connection not counted: %+v", got)
-			}
-			if got := r.UpstreamQueries(); got.DoH != 0 {
-				t.Fatalf("idle connection counted as query: %+v", got)
-			}
 			done := make(chan error, 1)
 			go func() {
 				_, err := r.Resolve(context.Background(), "two.example.", dns.TypeA, "doh", nil)
@@ -272,26 +213,20 @@ func TestSocketCountsDoHReuse(t *testing.T) {
 			if http2 && major != 2 || !http2 && major != 1 {
 				t.Fatalf("unexpected HTTP version: %d", major)
 			}
-			if got := r.UpstreamSockets(); got.DoH != 1 {
-				t.Fatalf("connection not reused: %+v", got)
-			}
-			if got := r.UpstreamQueries(); got.DoH != 1 {
-				t.Fatalf("active DoH queries = %+v", got)
+			if got := connections.Load(); got != 1 {
+				t.Fatalf("DoH connections = %d, want 1", got)
 			}
 			release <- struct{}{}
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if got := r.UpstreamQueries(); got != (UpstreamQueries{}) {
-				t.Fatalf("queries after completion = %+v", got)
-			}
 			r.CloseIdleConnections()
 			deadline := time.Now().Add(time.Second)
-			for r.UpstreamSockets().DoH != 0 && time.Now().Before(deadline) {
+			for closed.Load() != 1 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
-			if got := r.UpstreamSockets(); got.DoH != 0 {
-				t.Fatalf("idle connection not closed: %+v", got)
+			if got := closed.Load(); got != 1 {
+				t.Fatalf("idle connections closed = %d, want 1", got)
 			}
 		})
 	}

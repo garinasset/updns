@@ -37,6 +37,11 @@ type dnsConnectionPool struct {
 	generation uint64
 }
 
+func (r *Resolver) CloseIdleConnections() {
+	r.httpClient.CloseIdleConnections()
+	r.dnsPool.closeIdle()
+}
+
 func (p *dnsConnectionPool) take(key dnsPoolKey, id uint16) (*pooledDNSConn, uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
