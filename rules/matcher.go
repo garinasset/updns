@@ -163,12 +163,16 @@ func (m *Matcher) MatchMultipleListsOR(domain string, listNames []string) bool {
 
 // MatchNormalizedListsOR matches a lowercase domain without its trailing DNS dot.
 func (m *Matcher) MatchNormalizedListsOR(domain string, listNames []string) bool {
+	m.mu.RLock()
+	matched := false
 	for _, listName := range listNames {
-		if m.matchNormalized(domain, listName) {
-			return true
+		if index := m.domainLists[listName]; index != nil && index.match(domain) {
+			matched = true
+			break
 		}
 	}
-	return false
+	m.mu.RUnlock()
+	return matched
 }
 
 // MatchMultipleListsAND checks if domain matches all of the given lists (AND logic)

@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,6 +174,32 @@ func TestMatchMultipleListsORNormalization(t *testing.T) {
 		want := m.Match(domain, lists[0]) || m.Match(domain, lists[1])
 		if got := m.MatchMultipleListsOR(domain, lists); got != want {
 			t.Errorf("%q: got %v, want %v", domain, got, want)
+		}
+	}
+}
+
+func BenchmarkMatchNormalizedListsOR(b *testing.B) {
+	for _, count := range []int{1, 8, 32} {
+		for _, position := range []string{"first", "last", "miss"} {
+			b.Run(fmt.Sprintf("%d-lists/%s", count, position), func(b *testing.B) {
+				m := NewMatcher()
+				matching, missing := testIndex("matched.example"), testIndex("other.example")
+				lists := make([]string, count)
+				for i := range lists {
+					lists[i] = fmt.Sprintf("list-%d", i)
+					m.domainLists[lists[i]] = missing
+				}
+				switch position {
+				case "first":
+					m.domainLists[lists[0]] = matching
+				case "last":
+					m.domainLists[lists[len(lists)-1]] = matching
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					m.MatchNormalizedListsOR("matched.example", lists)
+				}
+			})
 		}
 	}
 }
