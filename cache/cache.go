@@ -3,8 +3,6 @@ package cache
 import (
 	"container/heap"
 	"math"
-	"sort"
-	"strconv"
 	"sync"
 	"time"
 
@@ -12,19 +10,21 @@ import (
 )
 
 type CacheEntry struct {
-	Query      string
-	QueryType  uint16
-	Answers    []dns.RR
-	Authority  []dns.RR
-	Additional []dns.RR
-	RequestOPT *dns.OPT
-	CacheKey   string
-	Upstream   string
-	Rcode      int
-	TTL        uint32
-	ExpireTime time.Time
-	CreatedAt  time.Time
-	HitCount   int
+	Query            string
+	QueryType        uint16
+	QueryClass       uint16
+	CheckingDisabled bool
+	Answers          []dns.RR
+	Authority        []dns.RR
+	Additional       []dns.RR
+	RequestOPT       *dns.OPT
+	CacheKey         string
+	Upstream         string
+	Rcode            int
+	TTL              uint32
+	ExpireTime       time.Time
+	CreatedAt        time.Time
+	HitCount         int
 	// Route identifies the rule routing the entry was resolved under.
 	Route   string
 	version uint64
@@ -34,9 +34,6 @@ type EntryStatus struct {
 	Domain    string `json:"domain"`
 	QueryType uint16 `json:"query_type"`
 	HitCount  int    `json:"hit_count"`
-	EDNS      bool   `json:"edns,omitempty"`
-	DNSSEC    bool   `json:"dnssec,omitempty"`
-	Profile   string `json:"profile,omitempty"`
 }
 
 // Hit holds an immutable cache snapshot captured at the time of a cache hit.
@@ -435,48 +432,11 @@ func (c *Cache) Size() int {
 func (c *Cache) StatusEntries() []EntryStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	type profileGroup struct {
-		query  string
-		qtype  uint16
-		dnssec bool
-	}
-	type statusEntry struct {
-		entry EntryStatus
-		key   string
-	}
-	entries := make([]statusEntry, 0, len(c.entries))
-	variants := make(map[profileGroup][]int)
+	entries := make([]EntryStatus, 0, len(c.entries))
 	for _, n := range c.entries {
-		entry := EntryStatus{Domain: n.entry.Query, QueryType: n.entry.QueryType, HitCount: n.entry.HitCount}
-		entry.Profile = "STD"
-		if n.entry.RequestOPT != nil {
-			entry.EDNS = true
-			entry.DNSSEC = n.entry.RequestOPT.Do()
-			entry.Profile = "EDNS"
-			if entry.DNSSEC {
-				entry.Profile += "+DO"
-			}
-			group := profileGroup{query: entry.Domain, qtype: entry.QueryType, dnssec: entry.DNSSEC}
-			variants[group] = append(variants[group], len(entries))
-		}
-		entries = append(entries, statusEntry{entry: entry, key: n.key})
+		entries = append(entries, EntryStatus{Domain: n.entry.Query, QueryType: n.entry.QueryType, HitCount: n.entry.HitCount})
 	}
-	for _, indexes := range variants {
-		if len(indexes) < 2 {
-			continue
-		}
-		sort.Slice(indexes, func(i, j int) bool {
-			return entries[indexes[i]].key < entries[indexes[j]].key
-		})
-		for ordinal, index := range indexes {
-			entries[index].entry.Profile += "#" + strconv.Itoa(ordinal+1)
-		}
-	}
-	result := make([]EntryStatus, len(entries))
-	for i := range entries {
-		result[i] = entries[i].entry
-	}
-	return result
+	return entries
 }
 
 func (c *Cache) GetAllEntries() []*CacheEntry {

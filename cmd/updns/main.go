@@ -338,17 +338,15 @@ func writeStatusOutput(out io.Writer, status *server.ServiceStatus) {
 	if len(status.Ranking) == 0 {
 		fmt.Fprintf(out, "%s(none)\n", boxPrefix)
 	} else {
-		profileWidth := statusProfileWidth(status.Ranking)
 		gap := strings.Repeat(" ", rankingColumnGap)
-		fmt.Fprintf(out, "%s%-24s %-10s%s%-*s%s%s\n", boxPrefix, "DOMAIN", "TYPE", gap, profileWidth, "PROFILE", gap, "HIT COUNT")
+		fmt.Fprintf(out, "%s%-24s %-10s%s%s\n", boxPrefix, "DOMAIN", "TYPE", gap, "HIT COUNT")
 		for _, entry := range status.Ranking {
 			domain := cleanText(entry.Domain)
 			queryType := dns.Type(entry.QueryType).String()
-			profile := cacheProfileLabel(entry)
 			if uniseg.StringWidth(domain) > 24 {
-				fmt.Fprintf(out, "%s%s\n%s%-24s %-10s%s%-*s%s%d\n", boxPrefix, domain, boxPrefix, "", queryType, gap, profileWidth, profile, gap, entry.HitCount)
+				fmt.Fprintf(out, "%s%s\n%s%-24s %-10s%s%d\n", boxPrefix, domain, boxPrefix, "", queryType, gap, entry.HitCount)
 			} else {
-				fmt.Fprintf(out, "%s%s%s %-10s%s%-*s%s%d\n", boxPrefix, domain, strings.Repeat(" ", 24-uniseg.StringWidth(domain)), queryType, gap, profileWidth, profile, gap, entry.HitCount)
+				fmt.Fprintf(out, "%s%s%s %-10s%s%d\n", boxPrefix, domain, strings.Repeat(" ", 24-uniseg.StringWidth(domain)), queryType, gap, entry.HitCount)
 			}
 		}
 	}

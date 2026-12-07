@@ -472,6 +472,10 @@ func (s *Server) queryFromWithMembership(domain string, queryType uint16, client
 }
 
 func (s *Server) queryFromWithMembershipEDNS(domain string, queryType uint16, client string, membership bool, requestOPT *dns.OPT) (*QueryResult, error) {
+	return s.queryFromWithOptions(domain, queryType, client, membership, requestOPT, resolver.QueryOptions{Class: dns.ClassINET})
+}
+
+func (s *Server) queryFromWithOptions(domain string, queryType uint16, client string, membership bool, requestOPT *dns.OPT, options resolver.QueryOptions) (*QueryResult, error) {
 	if err := s.ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -481,13 +485,15 @@ func (s *Server) queryFromWithMembershipEDNS(domain string, queryType uint16, cl
 		route := s.routeForRule(domain, own)
 		if route.rule != nil && isLocalAnswerAction(route.rule.Action) {
 			s.discardLocalCache(domain, queryType)
-			return s.resolveQueryForRouteWithEDNS(s.ctx, domain, queryType, client, "", route, requestOPT)
+			return s.resolveQueryForRouteWithEDNS(resolver.WithQueryOptions(s.ctx, options), domain, queryType, client, "", route, requestOPT)
 		}
-		if result, found := s.queryLocal(domain, queryType, route); found {
-			s.discardLocalCache(domain, queryType)
-			return result, nil
+		if options.Class == dns.ClassINET {
+			if result, found := s.queryLocal(domain, queryType, route); found {
+				s.discardLocalCache(domain, queryType)
+				return result, nil
+			}
 		}
-		result, err := s.queryRoutedWithEDNS(domain, queryType, client, own, membership, requestOPT)
+		result, err := s.queryRoutedWithOptions(domain, queryType, client, own, membership, requestOPT, options)
 		if errors.Is(err, errRouteChanged) {
 			continue
 		}
@@ -502,7 +508,7 @@ func (s *Server) queryFromWithMembershipEDNS(domain string, queryType uint16, cl
 	return nil, errRouteChanged
 }
 
-func (s *Server) queryRoutedWithEDNS(domain string, queryType uint16, client string, own *config.Rule, membership bool, requestOPT *dns.OPT) (*QueryResult, error) {
+func (s *Server) queryRoutedWithOptions(domain string, queryType uint16, client string, own *config.Rule, membership bool, requestOPT *dns.OPT, options resolver.QueryOptions) (*QueryResult, error) {
 	_, cacheableType := s.cacheTypes[queryType]
 	s.queryMu.Lock()
 	if err := s.ctx.Err(); err != nil {
@@ -522,7 +528,12 @@ func (s *Server) queryRoutedWithEDNS(domain string, queryType uint16, client str
 			s.queryMu.Unlock()
 			return nil, err
 		}
-		cacheKey = cacheKeyForEDNS(domain, queryType, fingerprint)
+		if fingerprint != "" {
+			cacheKey = cacheKeyForEDNS(domain, queryType, fingerprint)
+		}
+	}
+	if options.Class != dns.ClassINET || options.CheckingDisabled {
+		cacheKey += fmt.Sprintf(":class:%d:cd:%t", options.Class, options.CheckingDisabled)
 	}
 	if s.cache != nil && cacheableType {
 		// An entry resolved under different routing (a service binding was
@@ -570,7 +581,7 @@ func (s *Server) queryRoutedWithEDNS(domain string, queryType uint16, client str
 			previous, epoch = s.cache.Snapshot(cacheKey)
 			s.cache.Suspend(cacheKey)
 		}
-		flight = s.startQueryLocked(cacheKey, domain, queryType, client, own, route.signature, previous, epoch, false, requestOPT)
+		flight = s.startQueryLockedWithOptions(cacheKey, domain, queryType, client, own, route.signature, previous, epoch, false, requestOPT, options)
 	}
 	s.queryMu.Unlock()
 	select {
@@ -647,7 +658,11 @@ func (s *Server) preloadCacheEntries() (time.Time, bool) {
 			continue
 		}
 		if s.flights[key] == nil {
-			s.startQueryLocked(key, entry.Query, entry.QueryType, "", own, route.signature, entry, epoch, true, entry.RequestOPT)
+			class := entry.QueryClass
+			if class == 0 {
+				class = dns.ClassINET
+			}
+			s.startQueryLockedWithOptions(key, entry.Query, entry.QueryType, "", own, route.signature, entry, epoch, true, entry.RequestOPT, resolver.QueryOptions{Class: class, CheckingDisabled: entry.CheckingDisabled})
 		}
 	}
 	if s.preloading >= limit {
@@ -694,15 +709,24 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 		ecs = clientSubnet(r)
 	}
 	for _, q := range r.Question {
+		if requestOPT != nil && requestOPT.Version() != 0 {
+			m.Rcode = dns.RcodeBadVers
+			break
+		}
 		domain := q.Name
 		queryType := q.Qtype
+		if q.Qclass == 0 || q.Qclass == dns.ClassNONE || q.Qclass == dns.ClassANY {
+			m.Rcode = dns.RcodeNotImplemented
+			break
+		}
 
 		var result *QueryResult
 		var err error
+		options := resolver.QueryOptions{Class: q.Qclass, CheckingDisabled: r.CheckingDisabled}
 		if r.RecursionDesired {
-			result, err = s.queryFromWithMembershipEDNS(domain, queryType, client, false, requestOPT)
+			result, err = s.queryFromWithOptions(domain, queryType, client, false, requestOPT, options)
 		} else {
-			result, err = s.queryNonRecursiveWithEDNS(domain, queryType, client, requestOPT)
+			result, err = s.queryNonRecursiveWithOptions(domain, queryType, client, requestOPT, options)
 		}
 		if s.logQuery {
 			logResult := result
@@ -716,24 +740,39 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 			m.SetRcode(r, dns.RcodeServerFailure)
 			continue
 		}
-		m.Answer = append(m.Answer, result.Records...)
-		m.Ns = append(m.Ns, result.Authority...)
-		m.Extra = append(m.Extra, result.Additional...)
+		answers, authority, additional := result.Records, result.Authority, result.Additional
+		if requestOPT == nil || !requestOPT.Do() {
+			answers = filterDNSSECRecords(answers, q.Qtype, true)
+			authority = filterDNSSECRecords(authority, q.Qtype, false)
+			additional = filterDNSSECRecords(additional, q.Qtype, false)
+		}
+		m.Answer = append(m.Answer, answers...)
+		m.Ns = append(m.Ns, authority...)
+		m.Extra = append(m.Extra, additional...)
 		m.Rcode = result.Rcode
 	}
 
-	if requestOPT != nil {
-		responseEDNS := responseOPT(requestOPT, m.Extra)
-		extra := m.Extra[:0]
-		for _, rr := range m.Extra {
-			if _, isOPT := rr.(*dns.OPT); !isOPT {
-				extra = append(extra, rr)
-			}
+	responseEDNS := responseOPT(requestOPT, m.Extra)
+	extra := m.Extra[:0]
+	for _, rr := range m.Extra {
+		if _, isOPT := rr.(*dns.OPT); !isOPT {
+			extra = append(extra, rr)
 		}
+	}
+	m.Extra = extra
+	if requestOPT != nil {
 		m.Extra = append(extra, responseEDNS)
+	} else if m.Rcode > 15 {
+		m.Rcode = dns.RcodeServerFailure
 	}
 	if strings.HasPrefix(w.RemoteAddr().Network(), "udp") {
-		m.Truncate(int(responseUDPSize(requestOPT)))
+		limit := int(responseUDPSize(requestOPT))
+		m.Truncate(limit)
+		if m.Len() > limit && responseEDNS != nil && len(responseEDNS.Option) > 0 {
+			responseEDNS.Option = nil
+			m.Truncated = true
+			m.Truncate(limit)
+		}
 	}
 	if err := w.WriteMsg(m); err != nil {
 		logging.Warnf("failed to write DNS response: %v", err)
@@ -741,22 +780,24 @@ func (s *Server) handleQuery(w dns.ResponseWriter, r *dns.Msg) {
 }
 
 func responseOPT(requestOPT *dns.OPT, records []dns.RR) *dns.OPT {
-	var response *dns.OPT
+	if requestOPT == nil {
+		return nil
+	}
+	response := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: resolver.EDNSUDPSize}}
+	response.SetDo(requestOPT.Do())
 	for _, rr := range records {
 		if upstreamOPT, ok := rr.(*dns.OPT); ok {
-			response = dns.Copy(upstreamOPT).(*dns.OPT)
+			copied := dns.Copy(upstreamOPT).(*dns.OPT)
+			for _, option := range copied.Option {
+				code := option.Option()
+				if code != dns.EDNS0COOKIE && code != dns.EDNS0SUBNET &&
+					(code < dns.EDNS0LOCALSTART || code > dns.EDNS0LOCALEND) {
+					response.Option = append(response.Option, option)
+				}
+			}
 			break
 		}
 	}
-	if response == nil {
-		response = &dns.OPT{Hdr: dns.RR_Header{
-			Name: ".", Rrtype: dns.TypeOPT, Class: responseUDPSize(requestOPT),
-			Ttl: requestOPT.Hdr.Ttl & 0x00008000,
-		}}
-	}
-	response.Hdr.Name = "."
-	response.Hdr.Rrtype = dns.TypeOPT
-	response.Hdr.Class = responseUDPSize(requestOPT)
 	return response
 }
 
@@ -764,7 +805,22 @@ func responseUDPSize(requestOPT *dns.OPT) uint16 {
 	if requestOPT == nil || requestOPT.UDPSize() < 512 {
 		return 512
 	}
-	return requestOPT.UDPSize()
+	return min(requestOPT.UDPSize(), resolver.EDNSUDPSize)
+}
+
+func filterDNSSECRecords(records []dns.RR, queryType uint16, answer bool) []dns.RR {
+	filtered := records[:0]
+	for _, rr := range records {
+		rrtype := rr.Header().Rrtype
+		switch rrtype {
+		case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
+			if !answer || (queryType != rrtype && queryType != dns.TypeANY) {
+				continue
+			}
+		}
+		filtered = append(filtered, rr)
+	}
+	return filtered
 }
 
 func (s *Server) queryNonRecursive(domain string, queryType uint16, client string) (*QueryResult, error) {
@@ -772,6 +828,10 @@ func (s *Server) queryNonRecursive(domain string, queryType uint16, client strin
 }
 
 func (s *Server) queryNonRecursiveWithEDNS(domain string, queryType uint16, client string, requestOPT *dns.OPT) (*QueryResult, error) {
+	return s.queryNonRecursiveWithOptions(domain, queryType, client, requestOPT, resolver.QueryOptions{Class: dns.ClassINET})
+}
+
+func (s *Server) queryNonRecursiveWithOptions(domain string, queryType uint16, client string, requestOPT *dns.OPT, options resolver.QueryOptions) (*QueryResult, error) {
 	domain = strings.ToLower(dns.Fqdn(domain))
 	for attempts := 0; attempts < 3; attempts++ {
 		if err := s.ctx.Err(); err != nil {
@@ -779,10 +839,12 @@ func (s *Server) queryNonRecursiveWithEDNS(domain string, queryType uint16, clie
 		}
 		route := s.routeFor(domain)
 		if route.rule != nil && isLocalAnswerAction(route.rule.Action) {
-			return s.resolveQueryForRoute(s.ctx, domain, queryType, client, "", route)
+			return s.resolveQueryForRoute(resolver.WithQueryOptions(s.ctx, options), domain, queryType, client, "", route)
 		}
-		if result, found := s.queryLocal(domain, queryType, route); found {
-			return result, nil
+		if options.Class == dns.ClassINET {
+			if result, found := s.queryLocal(domain, queryType, route); found {
+				return result, nil
+			}
 		}
 		var names []string
 		var ecs *netip.Prefix
@@ -794,7 +856,7 @@ func (s *Server) queryNonRecursiveWithEDNS(domain string, queryType uint16, clie
 		if len(names) == 0 {
 			return nil, errNoUpstream
 		}
-		response, upstream, err := s.resolveNonRecursiveSharedWithEDNS(domain, queryType, route.signature, names, ecs, requestOPT)
+		response, upstream, err := s.resolveNonRecursiveSharedWithOptions(domain, queryType, route.signature, names, ecs, requestOPT, options)
 		if err != nil {
 			s.logResolveFailure(domain, dns.Type(queryType).String(), failureRule(s.metadataFor(domain, queryType, route)), client, err)
 			return nil, err
@@ -808,6 +870,13 @@ func (s *Server) queryNonRecursiveWithEDNS(domain string, queryType uint16, clie
 		result := s.metadataFor(domain, queryType, route)
 		result.UsedUpstream = upstream
 		terminal, positive := resolver.PositiveTerminal(response)
+		if options.Class != dns.ClassINET {
+			result.Rcode = response.Rcode
+			result.Records = copyRecords(response.Answer)
+			result.Authority = copyRecords(response.Ns)
+			result.Additional = copyRecords(response.Extra)
+			return result, nil
+		}
 		s.processResponseWithNFT(result, queryType, response, func(rr dns.RR) bool {
 			return positive && strings.EqualFold(rr.Header().Name, terminal) && rr.Header().Class == dns.ClassINET
 		})
@@ -995,6 +1064,7 @@ func (s *Server) resolveQueryForRouteGuardedEDNS(ctx context.Context, domain str
 	}
 	result := s.metadataFor(domain, queryType, route)
 	result.Rcode = dns.RcodeSuccess
+	options := resolver.OptionsFromContext(ctx)
 
 	matchedRule := route.rule
 	if matchedRule != nil {
@@ -1005,6 +1075,9 @@ func (s *Server) resolveQueryForRouteGuardedEDNS(ctx context.Context, domain str
 			return result, nil
 		case "zeroip":
 			result.TTL = localAnswerTTL
+			if options.Class != dns.ClassINET {
+				return result, nil
+			}
 			switch queryType {
 			case dns.TypeA, dns.TypeANY:
 				rr := &dns.A{Hdr: dns.RR_Header{Name: domain, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: localAnswerTTL}, A: net.IPv4zero.To4()}
@@ -1020,8 +1093,10 @@ func (s *Server) resolveQueryForRouteGuardedEDNS(ctx context.Context, domain str
 			return result, nil
 		}
 	}
-	if local, found := s.queryLocal(domain, queryType, route); found {
-		return local, nil
+	if options.Class == dns.ClassINET {
+		if local, found := s.queryLocal(domain, queryType, route); found {
+			return local, nil
+		}
 	}
 
 	var resp *dns.Msg
@@ -1054,7 +1129,7 @@ func (s *Server) resolveQueryForRouteGuardedEDNS(ctx context.Context, domain str
 		return nil, err
 	}
 
-	if resp.Rcode == dns.RcodeSuccess || resp.Rcode == dns.RcodeNameError {
+	if options.Class == dns.ClassINET && (resp.Rcode == dns.RcodeSuccess || resp.Rcode == dns.RcodeNameError) {
 		s.queryMu.Lock()
 		if err := ctx.Err(); err != nil {
 			s.queryMu.Unlock()
@@ -1076,11 +1151,17 @@ func (s *Server) resolveQueryForRouteGuardedEDNS(ctx context.Context, domain str
 			return nil, err
 		}
 	}
+	if options.Class != dns.ClassINET {
+		result.Rcode = resp.Rcode
+		result.Records = copyRecords(resp.Answer)
+		result.Authority = copyRecords(resp.Ns)
+		result.Additional = copyRecords(resp.Extra)
+		result.TTL = resolver.GetMinTTL(resp)
+		return result, nil
+	}
 	s.processResponse(result, queryType, resp)
-	if requestOPT != nil {
-		for _, rr := range resp.Extra {
-			result.Additional = append(result.Additional, dns.Copy(rr))
-		}
+	for _, rr := range resp.Extra {
+		result.Additional = append(result.Additional, dns.Copy(rr))
 	}
 	return result, nil
 }
@@ -1094,8 +1175,15 @@ func (s *Server) processResponseWithNFT(result *QueryResult, queryType uint16, r
 	action := normalizeAction(result.Action)
 	allowIPv4 := action == "ipv4+ipv6" || action == "ipv4only"
 	allowIPv6 := action == "ipv4+ipv6" || action == "ipv6only"
+	type rrsetKey struct {
+		name  string
+		class uint16
+		typ   uint16
+	}
+	changed := make(map[rrsetKey]bool)
 	var ipv4s, ipv6s []string
 	for _, rr := range resp.Answer {
+		key := rrsetKey{strings.ToLower(rr.Header().Name), rr.Header().Class, rr.Header().Rrtype}
 		switch record := rr.(type) {
 		case *dns.A:
 			if allowIPv4 && (queryType == dns.TypeA || queryType == dns.TypeANY) {
@@ -1105,6 +1193,8 @@ func (s *Server) processResponseWithNFT(result *QueryResult, queryType uint16, r
 					ipv4s = append(ipv4s, address)
 				}
 				result.Answers = append(result.Answers, address)
+			} else {
+				changed[key] = true
 			}
 		case *dns.AAAA:
 			if allowIPv6 && (queryType == dns.TypeAAAA || queryType == dns.TypeANY) {
@@ -1114,9 +1204,14 @@ func (s *Server) processResponseWithNFT(result *QueryResult, queryType uint16, r
 					ipv6s = append(ipv6s, address)
 				}
 				result.Answers = append(result.Answers, address)
+			} else {
+				changed[key] = true
 			}
 		case *dns.HTTPS, *dns.SVCB:
 			filtered, hint4, hint6 := filterServiceHints(rr, allowIPv4, allowIPv6)
+			if filtered.String() != rr.String() {
+				changed[key] = true
+			}
 			result.Records = append(result.Records, filtered)
 			if nftEligible(rr) {
 				ipv4s = append(ipv4s, hint4...)
@@ -1125,6 +1220,16 @@ func (s *Server) processResponseWithNFT(result *QueryResult, queryType uint16, r
 		default:
 			result.Records = append(result.Records, dns.Copy(rr))
 		}
+	}
+	if len(changed) > 0 {
+		filtered := result.Records[:0]
+		for _, rr := range result.Records {
+			if sig, ok := rr.(*dns.RRSIG); ok && changed[rrsetKey{strings.ToLower(sig.Hdr.Name), sig.Hdr.Class, sig.TypeCovered}] {
+				continue
+			}
+			filtered = append(filtered, rr)
+		}
+		result.Records = filtered
 	}
 	result.Authority = append(result.Authority, resp.Ns...)
 	result.TTL = resolver.GetMinTTL(resp)

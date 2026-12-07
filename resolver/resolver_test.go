@@ -153,6 +153,8 @@ func TestResolveWithEDNSForwardsOptionsAndOverridesECS(t *testing.T) {
 	requestOPT.SetDo(true)
 	requestOPT.Option = []dns.EDNS0{
 		&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{1, 2}},
+		&dns.EDNS0_COOKIE{Code: dns.EDNS0COOKIE, Cookie: "0123456789abcdef"},
+		&dns.EDNS0_NSID{Code: dns.EDNS0NSID},
 		&dns.EDNS0_SUBNET{
 			Code: dns.EDNS0SUBNET, Family: 1, SourceNetmask: 24,
 			Address: net.ParseIP("203.0.113.9").To4(),
@@ -170,20 +172,20 @@ func TestResolveWithEDNSForwardsOptionsAndOverridesECS(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("upstream did not receive the EDNS query")
 	}
-	if upstreamOPT.UDPSize() != 1400 || !upstreamOPT.Do() {
-		t.Fatalf("upstream OPT header = %#v, want UDP size 1400 and DO set", upstreamOPT.Hdr)
+	if upstreamOPT.UDPSize() != EDNSUDPSize || !upstreamOPT.Do() {
+		t.Fatalf("upstream OPT header = %#v, want UDP size 1232 and DO set", upstreamOPT.Hdr)
 	}
-	foundLocalOption, foundRuleECS := false, false
+	foundNSID, foundRuleECS := false, false
 	for _, option := range upstreamOPT.Option {
 		switch option := option.(type) {
-		case *dns.EDNS0_LOCAL:
-			foundLocalOption = option.Code == dns.EDNS0LOCALSTART && string(option.Data) == string([]byte{1, 2})
+		case *dns.EDNS0_NSID:
+			foundNSID = true
 		case *dns.EDNS0_SUBNET:
 			foundRuleECS = option.SourceNetmask == 24 && option.Address.Equal(net.ParseIP("198.51.100.0").To4())
 		}
 	}
-	if !foundLocalOption || !foundRuleECS || len(upstreamOPT.Option) != 2 {
-		t.Fatalf("upstream EDNS options = %v, want custom option and rule ECS only", upstreamOPT.Option)
+	if !foundNSID || !foundRuleECS || len(upstreamOPT.Option) != 2 {
+		t.Fatalf("upstream EDNS options = %v, want NSID and rule ECS only", upstreamOPT.Option)
 	}
 	responseOPT := response.IsEdns0()
 	if responseOPT == nil || !responseOPT.Do() || len(responseOPT.Option) != 1 {
@@ -204,10 +206,10 @@ func TestResolveWithEDNSForwardsOptionsAndOverridesECS(t *testing.T) {
 		t.Fatal("upstream did not receive the second EDNS query")
 	}
 	if len(upstreamOPT.Option) != 1 {
-		t.Fatalf("upstream EDNS options without rule ECS = %v, want client ECS removed and custom option retained", upstreamOPT.Option)
+		t.Fatalf("upstream EDNS options without rule ECS = %v, want NSID only", upstreamOPT.Option)
 	}
-	if _, ok := upstreamOPT.Option[0].(*dns.EDNS0_LOCAL); !ok {
-		t.Fatalf("upstream EDNS options without rule ECS = %v, want custom option", upstreamOPT.Option)
+	if _, ok := upstreamOPT.Option[0].(*dns.EDNS0_NSID); !ok {
+		t.Fatalf("upstream EDNS options without rule ECS = %v, want NSID", upstreamOPT.Option)
 	}
 }
 
@@ -262,7 +264,7 @@ func TestECSQueriesAndCNAMEFollowup(t *testing.T) {
 						query := <-seen
 						opt := query.IsEdns0()
 						if prefix == nil {
-							if opt != nil {
+							if opt == nil || !opt.Do() || opt.UDPSize() != EDNSUDPSize || len(opt.Option) != 0 {
 								t.Fatalf("unexpected EDNS: %v", opt)
 							}
 							continue
@@ -1004,5 +1006,39 @@ func TestCNAMECompletionSharesDeadlineAndCancellation(t *testing.T) {
 				t.Fatal("CNAME follow-up did not obey shared timeout/cancellation")
 			}
 		})
+	}
+}
+
+func TestCNAMEFollowupPreservesClassAndCD(t *testing.T) {
+	requests := make(chan *dns.Msg, 2)
+	address := startDNSUpstream(t, "udp", "127.0.0.1:0", func(w dns.ResponseWriter, query *dns.Msg) {
+		requests <- query.Copy()
+		reply := new(dns.Msg)
+		reply.SetReply(query)
+		hdr := dns.RR_Header{Name: query.Question[0].Name, Class: dns.ClassCHAOS, Ttl: 60}
+		if query.Question[0].Name == "alias.example." {
+			hdr.Rrtype = dns.TypeCNAME
+			reply.Answer = []dns.RR{&dns.CNAME{Hdr: hdr, Target: "target.example."}}
+		} else {
+			hdr.Rrtype = dns.TypeTXT
+			reply.Answer = []dns.RR{&dns.TXT{Hdr: hdr, Txt: []string{"chaos"}}}
+		}
+		if err := w.WriteMsg(reply); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	r := NewResolver(0)
+	if err := r.RegisterUpstream(&config.UpstreamDNS{Name: "test", Protocol: "udp", Address: address, Timeout: 2}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithQueryOptions(context.Background(), QueryOptions{Class: dns.ClassCHAOS, CheckingDisabled: true})
+	if _, err := r.Resolve(ctx, "alias.example.", dns.TypeTXT, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		query := <-requests
+		if query.Question[0].Qclass != dns.ClassCHAOS || !query.CheckingDisabled || query.IsEdns0() == nil || !query.IsEdns0().Do() {
+			t.Fatalf("follow-up lost class, CD or DO: %v", query)
+		}
 	}
 }

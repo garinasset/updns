@@ -151,39 +151,6 @@ func TestRemoveQueryRemovesAllCacheVariants(t *testing.T) {
 	}
 }
 
-func TestStatusEntriesSeparateEDNSProfiles(t *testing.T) {
-	c := NewCache(10)
-	defer c.Stop()
-	expiry := time.Now().Add(time.Minute)
-	addEntry := func(key string, requestOPT *dns.OPT) {
-		c.Set(key, &CacheEntry{
-			Query: "example.com.", QueryType: dns.TypeA, TTL: 60, ExpireTime: expiry, RequestOPT: requestOPT,
-		})
-	}
-	addEntry("example.com.:1", nil)
-	for _, variant := range []struct {
-		key   string
-		value byte
-	}{{key: "b", value: 2}, {key: "a", value: 1}} {
-		opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
-		opt.Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{variant.value}}}
-		addEntry("example.com.:1:edns:"+variant.key, opt)
-	}
-	doOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
-	doOPT.SetDo(true)
-	addEntry("example.com.:1:edns:do", doOPT)
-
-	profiles := make(map[string]bool)
-	for _, entry := range c.StatusEntries() {
-		profiles[entry.Profile] = true
-	}
-	for _, want := range []string{"STD", "EDNS#1", "EDNS#2", "EDNS+DO"} {
-		if !profiles[want] {
-			t.Errorf("cache status profiles = %v, missing %q", profiles, want)
-		}
-	}
-}
-
 func TestCacheEviction(t *testing.T) {
 	c := NewCache(2)
 	defer c.Stop()

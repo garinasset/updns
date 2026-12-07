@@ -26,6 +26,27 @@ import (
 // found unreachable, before a single probe query is let through.
 const unreachablePause = 2 * time.Second
 const maxCNAMEHops = 16
+const EDNSUDPSize = 1232
+
+// QueryOptions carries the original question class and DNSSEC checking policy
+// through upstream retries and CNAME follow-up queries.
+type QueryOptions struct {
+	Class            uint16
+	CheckingDisabled bool
+}
+
+type queryOptionsKey struct{}
+
+func WithQueryOptions(ctx context.Context, options QueryOptions) context.Context {
+	return context.WithValue(ctx, queryOptionsKey{}, options)
+}
+
+func OptionsFromContext(ctx context.Context) QueryOptions {
+	if options, ok := ctx.Value(queryOptionsKey{}).(QueryOptions); ok {
+		return options
+	}
+	return QueryOptions{Class: dns.ClassINET}
+}
 
 var (
 	// ErrUpstreamNotFound means a rule referenced an upstream that is not registered.
@@ -367,6 +388,9 @@ func upstreamFailure(name string, response *dns.Msg, err error) string {
 func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, upstream *config.UpstreamDNS, ecs *netip.Prefix, requestOPT *dns.OPT, recursive bool) (*dns.Msg, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(domain), queryType)
+	options := OptionsFromContext(ctx)
+	msg.Question[0].Qclass = options.Class
+	msg.CheckingDisabled = options.CheckingDisabled
 	msg.RecursionDesired = recursive
 	applyEDNS(msg, requestOPT, ecs)
 
@@ -411,31 +435,21 @@ func (r *Resolver) query(ctx context.Context, domain string, queryType uint16, u
 		}
 		msg = new(dns.Msg)
 		msg.SetQuestion(next, queryType)
+		msg.Question[0].Qclass = options.Class
+		msg.CheckingDisabled = options.CheckingDisabled
 		msg.RecursionDesired = true
 		applyEDNS(msg, requestOPT, ecs)
 	}
 }
 
 func applyEDNS(msg *dns.Msg, requestOPT *dns.OPT, prefix *netip.Prefix) {
-	if requestOPT != nil {
-		msg.Extra = append(msg.Extra, dns.Copy(requestOPT))
-	}
+	msg.SetEdns0(EDNSUDPSize, true)
 	opt := msg.IsEdns0()
-	if opt != nil {
-		options := opt.Option[:0]
-		for _, option := range opt.Option {
-			if option.Option() != dns.EDNS0SUBNET {
-				options = append(options, option)
-			}
-		}
-		opt.Option = options
+	if forwarded := ForwardedEDNS(requestOPT); forwarded != nil {
+		opt.Option = forwarded.Option
 	}
 	if prefix == nil {
 		return
-	}
-	if opt == nil {
-		msg.SetEdns0(1232, false)
-		opt = msg.IsEdns0()
 	}
 	subnet := prefix.Masked()
 	family := uint16(2)
@@ -448,21 +462,43 @@ func applyEDNS(msg *dns.Msg, requestOPT *dns.OPT, prefix *netip.Prefix) {
 	})
 }
 
-// EDNSFingerprint identifies the upstream EDNS request semantics, excluding
-// the advertised UDP payload size.
+// ForwardedEDNS returns only the client options forwarded upstream.
+func ForwardedEDNS(requestOPT *dns.OPT) *dns.OPT {
+	if requestOPT == nil {
+		return nil
+	}
+	copied := dns.Copy(requestOPT).(*dns.OPT)
+	options := copied.Option
+	copied.Option = copied.Option[:0]
+	for _, option := range options {
+		code := option.Option()
+		if code != dns.EDNS0SUBNET && code != dns.EDNS0COOKIE &&
+			(code < dns.EDNS0LOCALSTART || code > dns.EDNS0LOCALEND) {
+			copied.Option = append(copied.Option, option)
+		}
+	}
+	if len(copied.Option) == 0 {
+		return nil
+	}
+	copied.Hdr = dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: EDNSUDPSize}
+	copied.SetDo()
+	return copied
+}
+
+// EDNSFingerprint identifies client options retained in the upstream request.
 func EDNSFingerprint(requestOPT *dns.OPT, prefix *netip.Prefix) (string, error) {
 	if requestOPT == nil {
 		return "", nil
 	}
 	msg := new(dns.Msg)
-	applyEDNS(msg, requestOPT, prefix)
+	applyEDNS(msg, requestOPT, nil)
 	opt := msg.IsEdns0()
 	if opt == nil {
 		return "", errors.New("EDNS request did not produce an OPT record")
 	}
-	opt.Hdr.Name = "."
-	opt.Hdr.Rrtype = dns.TypeOPT
-	opt.SetUDPSize(1232)
+	if len(opt.Option) == 0 {
+		return "", nil
+	}
 	wire, err := msg.Pack()
 	if err != nil {
 		return "", fmt.Errorf("encode EDNS cache key: %w", err)

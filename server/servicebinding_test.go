@@ -730,3 +730,19 @@ func TestIncrementalBindingsMatchFullGraph(t *testing.T) {
 		}
 	}
 }
+
+func TestModifiedServiceHintsDoNotRetainSignature(t *testing.T) {
+	record := httpsRecord("signed.example.", ".", 100, net.ParseIP("192.0.2.1"), net.ParseIP("2001:db8::1"))
+	signature := &dns.RRSIG{Hdr: dns.RR_Header{Name: "signed.example.", Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 100}, TypeCovered: dns.TypeHTTPS}
+	response := &dns.Msg{Answer: []dns.RR{record, signature}}
+	for _, tc := range []struct {
+		action string
+		count  int
+	}{{"ipv4only", 1}, {"ipv4+ipv6", 2}} {
+		result := &QueryResult{Action: tc.action}
+		(&Server{}).processResponse(result, dns.TypeHTTPS, response)
+		if len(result.Records) != tc.count {
+			t.Fatalf("action %s produced records %v", tc.action, result.Records)
+		}
+	}
+}

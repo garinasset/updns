@@ -23,7 +23,6 @@ import (
 const (
 	statusRefreshInterval = time.Second
 	rankingTypeWidth      = 10
-	rankingProfileWidth   = 12
 	rankingHitWidth       = len("HIT COUNT")
 	rankingColumnGap      = 2
 	rankingMinDomainWidth = 6
@@ -350,9 +349,8 @@ func unavailableStatusFrame(err error, width, height int) (string, int, int, int
 }
 
 func statusFrame(status *server.ServiceStatus, width, height, offset int) (string, int, int, int, statusRegion) {
-	profileWidth := statusProfileWidth(status.Ranking)
 	hitWidth := statusHitWidth(status.Ranking)
-	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + rankingColumnGap*2 + profileWidth + hitWidth + rankingRightPadding + 3
+	minWidth := uniseg.StringWidth(boxPrefix) + rankingMinDomainWidth + 1 + rankingTypeWidth + rankingColumnGap + hitWidth + rankingRightPadding + 3
 	if width < minWidth || height < 8 {
 		return "\x1b[H\x1b[2J" + fitStatusLine("Terminal too small; resize or press q", width), 0, 1, 0, statusRegion{}
 	}
@@ -388,7 +386,7 @@ func statusFrame(status *server.ServiceStatus, width, height, offset int) (strin
 	writeField(out, "Prefetch", enabledText(status.CachePrefetch))
 	cacheLines := strings.Split(strings.TrimSuffix(head.String(), "\n"), "\n")
 	head.Reset()
-	fmt.Fprintln(out, statusRankingRow(rankingWidth, "DOMAIN", "TYPE", "PROFILE", "HIT COUNT", profileWidth, hitWidth))
+	fmt.Fprintln(out, statusRankingRow(rankingWidth, "DOMAIN", "TYPE", "HIT COUNT", hitWidth))
 	columns := strings.Split(strings.TrimSuffix(head.String(), "\n"), "\n")
 	var header []string
 	header = append(header, border("SERVICE"))
@@ -434,7 +432,7 @@ func statusFrame(status *server.ServiceStatus, width, height, offset int) (strin
 		line, bar := "│", " "
 		if index := offset + i; index < len(status.Ranking) {
 			entry := status.Ranking[index]
-			line = statusRankingRow(rankingWidth, entry.Domain, dns.Type(entry.QueryType).String(), cacheProfileLabel(entry), strconv.Itoa(entry.HitCount), profileWidth, hitWidth)
+			line = statusRankingRow(rankingWidth, entry.Domain, dns.Type(entry.QueryType).String(), strconv.Itoa(entry.HitCount), hitWidth)
 		} else if len(status.Ranking) == 0 && i == 0 {
 			line = boxPrefix + "(none)"
 		}
@@ -451,33 +449,12 @@ func statusFrame(status *server.ServiceStatus, width, height, offset int) (strin
 	return frame.String(), offset, page, maxOffset, region
 }
 
-func statusRankingRow(width int, domain, queryType, profile, hits string, profileWidth, hitWidth int) string {
-	domainWidth := width - uniseg.StringWidth(boxPrefix) - 1 - rankingTypeWidth - rankingColumnGap*2 - profileWidth - hitWidth
+func statusRankingRow(width int, domain, queryType, hits string, hitWidth int) string {
+	domainWidth := width - uniseg.StringWidth(boxPrefix) - 1 - rankingTypeWidth - rankingColumnGap - hitWidth
 	domain = truncateStatusDomain(cleanText(domain), domainWidth)
 	gap := strings.Repeat(" ", rankingColumnGap)
-	return fmt.Sprintf("%s%s%s %-*s%s%-*s%s%*s", boxPrefix, domain, strings.Repeat(" ", domainWidth-uniseg.StringWidth(domain)),
-		rankingTypeWidth, queryType, gap, profileWidth, profile, gap, hitWidth, hits)
-}
-
-func cacheProfileLabel(entry cache.EntryStatus) string {
-	if entry.Profile != "" {
-		return entry.Profile
-	}
-	if entry.DNSSEC {
-		return "EDNS+DO"
-	}
-	if entry.EDNS {
-		return "EDNS"
-	}
-	return "STD"
-}
-
-func statusProfileWidth(entries []cache.EntryStatus) int {
-	width := rankingProfileWidth
-	for _, entry := range entries {
-		width = max(width, uniseg.StringWidth(cacheProfileLabel(entry)))
-	}
-	return width
+	return fmt.Sprintf("%s%s%s %-*s%s%*s", boxPrefix, domain, strings.Repeat(" ", domainWidth-uniseg.StringWidth(domain)),
+		rankingTypeWidth, queryType, gap, hitWidth, hits)
 }
 
 func statusHitWidth(entries []cache.EntryStatus) int {

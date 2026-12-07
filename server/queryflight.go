@@ -32,6 +32,7 @@ type nonrecursiveKey struct {
 	ecs       netip.Prefix
 	hasECS    bool
 	edns      string
+	options   resolver.QueryOptions
 }
 
 type nonrecursiveFlight struct {
@@ -41,10 +42,10 @@ type nonrecursiveFlight struct {
 	err      error
 }
 
-func (s *Server) resolveNonRecursiveSharedWithEDNS(domain string, queryType uint16, route string, names []string, ecs *netip.Prefix, requestOPT *dns.OPT) (*dns.Msg, string, error) {
+func (s *Server) resolveNonRecursiveSharedWithOptions(domain string, queryType uint16, route string, names []string, ecs *netip.Prefix, requestOPT *dns.OPT, options resolver.QueryOptions) (*dns.Msg, string, error) {
 	key := nonrecursiveKey{
 		domain: domain, queryType: queryType, route: route, upstreams: resolver.UpstreamGroupKey(names),
-		revision: s.resolver.UpstreamRevision(), strategy: s.cfg.QueryStrategy,
+		revision: s.resolver.UpstreamRevision(), strategy: s.cfg.QueryStrategy, options: options,
 	}
 	if ecs != nil {
 		key.ecs, key.hasECS = *ecs, true
@@ -77,10 +78,11 @@ func (s *Server) resolveNonRecursiveSharedWithEDNS(domain string, queryType uint
 		var response *dns.Msg
 		var upstream string
 		var err error
+		ctx := resolver.WithQueryOptions(s.ctx, options)
 		if requestOPT == nil {
-			response, upstream, err = s.resolver.ResolveNonRecursive(s.ctx, domain, queryType, names, key.strategy, ecs)
+			response, upstream, err = s.resolver.ResolveNonRecursive(ctx, domain, queryType, names, key.strategy, ecs)
 		} else {
-			response, upstream, err = s.resolver.ResolveNonRecursiveWithEDNS(s.ctx, domain, queryType, names, key.strategy, ecs, requestOPT)
+			response, upstream, err = s.resolver.ResolveNonRecursiveWithEDNS(ctx, domain, queryType, names, key.strategy, ecs, requestOPT)
 		}
 		s.queryMu.Lock()
 		flight.response, flight.upstream, flight.err = response, upstream, err
@@ -98,7 +100,12 @@ func (s *Server) resolveNonRecursiveSharedWithEDNS(domain string, queryType uint
 
 // queryMu protects registration and commit; network I/O never holds it.
 func (s *Server) startQueryLocked(key, domain string, queryType uint16, client string, own *config.Rule, route string, previous *cache.CacheEntry, epoch uint64, preload bool, requestOPT *dns.OPT) *queryFlight {
+	return s.startQueryLockedWithOptions(key, domain, queryType, client, own, route, previous, epoch, preload, requestOPT, resolver.QueryOptions{Class: dns.ClassINET})
+}
+
+func (s *Server) startQueryLockedWithOptions(key, domain string, queryType uint16, client string, own *config.Rule, route string, previous *cache.CacheEntry, epoch uint64, preload bool, requestOPT *dns.OPT, options resolver.QueryOptions) *queryFlight {
 	ctx, cancel := context.WithCancel(s.ctx)
+	ctx = resolver.WithQueryOptions(ctx, options)
 	requestOPT = cloneOPT(requestOPT)
 	flight := &queryFlight{done: make(chan struct{}), cancel: cancel, preload: preload, route: route}
 	if s.flights == nil {
@@ -143,13 +150,30 @@ func (s *Server) startQueryLocked(key, domain string, queryType uint16, client s
 			_, cacheableType := s.cacheTypes[queryType]
 			if s.cache != nil && cacheableType {
 				var replacement *cache.CacheEntry
-				if err == nil && result != nil && result.TTL > 0 && !result.LocalAnswer && !isLocalAnswerAction(result.Action) && !hasEDNSResponseOptions(result.Additional) {
+				ttl := uint32(0)
+				if result != nil {
+					ttl = result.TTL
+					for _, section := range [][]dns.RR{result.Records, result.Authority, result.Additional} {
+						for _, rr := range section {
+							if _, isOPT := rr.(*dns.OPT); !isOPT && rr.Header().Ttl < ttl {
+								ttl = rr.Header().Ttl
+							}
+						}
+					}
+				}
+				if err == nil && result != nil && ttl > 0 && !result.LocalAnswer && !isLocalAnswerAction(result.Action) && !hasEDNSResponseOptions(result.Additional) {
 					now := time.Now()
+					additional := make([]dns.RR, 0, len(result.Additional))
+					for _, rr := range result.Additional {
+						if _, isOPT := rr.(*dns.OPT); !isOPT {
+							additional = append(additional, rr)
+						}
+					}
 					replacement = &cache.CacheEntry{
-						Query: domain, QueryType: queryType, Answers: result.Records, Authority: result.Authority,
-						Additional: result.Additional, RequestOPT: requestOPT,
-						Upstream: result.UsedUpstream, Rcode: result.Rcode, TTL: result.TTL, Route: result.route,
-						CreatedAt: now, ExpireTime: now.Add(time.Duration(result.TTL) * time.Second),
+						Query: domain, QueryType: queryType, QueryClass: options.Class, CheckingDisabled: options.CheckingDisabled, Answers: result.Records, Authority: result.Authority,
+						Additional: additional, RequestOPT: resolver.ForwardedEDNS(requestOPT),
+						Upstream: result.UsedUpstream, Rcode: result.Rcode, TTL: ttl, Route: result.route,
+						CreatedAt: now, ExpireTime: now.Add(time.Duration(ttl) * time.Second),
 					}
 				}
 				committed, earlier := s.cache.CommitWithSchedule(key, previous, epoch, replacement)

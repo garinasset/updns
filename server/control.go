@@ -164,19 +164,7 @@ func compareCacheStatus(a, b cache.EntryStatus) int {
 	if order := strings.Compare(dns.Type(a.QueryType).String(), dns.Type(b.QueryType).String()); order != 0 {
 		return order
 	}
-	if a.EDNS != b.EDNS {
-		if !a.EDNS {
-			return -1
-		}
-		return 1
-	}
-	if a.DNSSEC != b.DNSSEC {
-		if !a.DNSSEC {
-			return -1
-		}
-		return 1
-	}
-	return strings.Compare(a.Profile, b.Profile)
+	return 0
 }
 
 func listenControlSocket(path string) (net.Listener, error) {

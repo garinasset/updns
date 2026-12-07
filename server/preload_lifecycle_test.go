@@ -106,7 +106,7 @@ func TestRuleECSCacheAndPreload(t *testing.T) {
 	}
 }
 
-func TestEDNSCachePartitionsByRequestSemantics(t *testing.T) {
+func TestEDNSCacheSharesCommonQueries(t *testing.T) {
 	var calls atomic.Int32
 	received := make(chan *dns.OPT, 16)
 	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
@@ -140,7 +140,7 @@ func TestEDNSCachePartitionsByRequestSemantics(t *testing.T) {
 	}
 	plainOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1400}}
 	first, err := queryEDNS(plainOPT)
-	if err != nil || first.CacheHit {
+	if err != nil || !first.CacheHit {
 		t.Fatalf("initial EDNS query: result=%v error=%v", first, err)
 	}
 	plainOPT.SetUDPSize(512)
@@ -148,69 +148,56 @@ func TestEDNSCachePartitionsByRequestSemantics(t *testing.T) {
 	if err != nil || !second.CacheHit {
 		t.Fatalf("same EDNS semantics with different UDP size: result=%v error=%v", second, err)
 	}
-	foundCachedECS := false
 	for _, rr := range second.Additional {
-		if opt, ok := rr.(*dns.OPT); ok {
-			for _, option := range opt.Option {
-				if ecs, ok := option.(*dns.EDNS0_SUBNET); ok && ecs.SourceNetmask == 24 {
-					foundCachedECS = true
-				}
-			}
+		if _, ok := rr.(*dns.OPT); ok {
+			t.Fatal("cached result retained OPT")
 		}
 	}
-	if !foundCachedECS {
-		t.Fatal("cache hit did not retain the upstream ECS response option")
-	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("upstream calls after same EDNS query = %d, want 2", got)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream calls after same EDNS query = %d, want 1", got)
 	}
 
 	doOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
 	doOPT.SetDo(true)
-	if result, err := queryEDNS(doOPT); err != nil || result.CacheHit {
+	if result, err := queryEDNS(doOPT); err != nil || !result.CacheHit {
 		t.Fatalf("initial DO query: result=%v error=%v", result, err)
 	}
 	doOPT.SetUDPSize(4096)
 	if result, err := queryEDNS(doOPT); err != nil || !result.CacheHit {
 		t.Fatalf("repeat DO query: result=%v error=%v", result, err)
 	}
-	if got := calls.Load(); got != 3 {
-		t.Fatalf("upstream calls after DO variant = %d, want 3", got)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream calls after DO variant = %d, want 1", got)
 	}
 
 	if result, err := srv.Query("edns-cache.example.", dns.TypeA); err != nil || !result.CacheHit {
 		t.Fatalf("repeat non-EDNS query: result=%v error=%v", result, err)
 	}
-	if got := calls.Load(); got != 3 {
-		t.Fatalf("upstream calls after non-EDNS cache hit = %d, want 3", got)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream calls after non-EDNS cache hit = %d, want 1", got)
 	}
 
 	optionOPT := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT, Class: 1232}}
 	optionOPT.Option = []dns.EDNS0{&dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{1}}}
-	if result, err := queryEDNS(optionOPT); err != nil || result.CacheHit {
+	if result, err := queryEDNS(optionOPT); err != nil || !result.CacheHit {
 		t.Fatalf("initial option query: result=%v error=%v", result, err)
 	}
 	if result, err := queryEDNS(optionOPT); err != nil || !result.CacheHit {
 		t.Fatalf("repeat option query: result=%v error=%v", result, err)
 	}
 	optionOPT.Option[0] = &dns.EDNS0_LOCAL{Code: dns.EDNS0LOCALSTART, Data: []byte{2}}
-	if result, err := queryEDNS(optionOPT); err != nil || result.CacheHit {
+	if result, err := queryEDNS(optionOPT); err != nil || !result.CacheHit {
 		t.Fatalf("different option payload: result=%v error=%v", result, err)
 	}
-	if got := calls.Load(); got != 5 {
-		t.Fatalf("upstream calls after option variants = %d, want 5", got)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream calls after stripped option variants = %d, want 1", got)
 	}
 
-	var dnssecEntry *cache.CacheEntry
-	for _, entry := range srv.cache.GetAllEntries() {
-		if entry.RequestOPT != nil && entry.RequestOPT.Do() {
-			dnssecEntry = entry
-			break
-		}
+	entries := srv.cache.GetAllEntries()
+	if len(entries) != 1 || entries[0].RequestOPT != nil {
+		t.Fatalf("unexpected cached entries: %#v", entries)
 	}
-	if dnssecEntry == nil {
-		t.Fatal("DNSSEC EDNS variant was not stored in cache")
-	}
+	dnssecEntry := entries[0]
 	for len(received) > 0 {
 		<-received
 	}
@@ -817,5 +804,171 @@ func BenchmarkPreloadIdleSchedule(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		srv.preloadCacheEntries()
+	}
+}
+
+func TestCacheSeparatesClassAndCheckingDisabled(t *testing.T) {
+	var calls atomic.Int32
+	received := make(chan *dns.Msg, 8)
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		calls.Add(1)
+		received <- query.Copy()
+		response := new(dns.Msg)
+		response.SetReply(query)
+		response.Answer = []dns.RR{&dns.TXT{
+			Hdr: dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeTXT, Class: query.Question[0].Qclass, Ttl: 100},
+			Txt: []string{fmt.Sprintf("%d-%t", query.Question[0].Qclass, query.CheckingDisabled)},
+		}}
+		response.SetEdns0(1232, true)
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	srv.cacheTypes[dns.TypeTXT] = struct{}{}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	listener := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(srv.handleQuery), NotifyStartedFunc: func() { close(ready) }}
+	go func() { _ = listener.ActivateAndServe() }()
+	<-ready
+	defer listener.Shutdown()
+	client := &dns.Client{Net: "udp", Timeout: time.Second}
+	for _, tc := range []struct {
+		class uint16
+		cd    bool
+	}{{dns.ClassINET, false}, {dns.ClassCHAOS, false}, {dns.ClassINET, true}, {dns.ClassCHAOS, true}} {
+		for i := 0; i < 2; i++ {
+			query := new(dns.Msg)
+			query.SetQuestion("class.example.", dns.TypeTXT)
+			query.Question[0].Qclass = tc.class
+			query.CheckingDisabled = tc.cd
+			response, _, err := client.Exchange(query, pc.LocalAddr().String())
+			if err != nil || response.Rcode != dns.RcodeSuccess || response.CheckingDisabled != tc.cd ||
+				len(response.Answer) != 1 || response.Answer[0].Header().Class != tc.class ||
+				response.Answer[0].(*dns.TXT).Txt[0] != fmt.Sprintf("%d-%t", tc.class, tc.cd) {
+				t.Fatalf("class %d CD %t: response=%v err=%v", tc.class, tc.cd, response, err)
+			}
+		}
+		upstream := <-received
+		if upstream.Question[0].Qclass != tc.class || upstream.CheckingDisabled != tc.cd || upstream.IsEdns0() == nil || !upstream.IsEdns0().Do() {
+			t.Fatalf("unexpected upstream query: %v", upstream)
+		}
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("upstream calls = %d, want four class/CD variants", calls.Load())
+	}
+	for _, entry := range srv.cache.GetAllEntries() {
+		if entry.QueryClass == dns.ClassCHAOS && entry.CheckingDisabled {
+			now := time.Now()
+			entry.TTL, entry.CreatedAt, entry.ExpireTime = 100, now.Add(-99*time.Second), now.Add(time.Second)
+			srv.cache.Set(entry.CacheKey, entry)
+			srv.preloadCacheEntries()
+			select {
+			case query := <-received:
+				if query.Question[0].Qclass != dns.ClassCHAOS || !query.CheckingDisabled {
+					t.Fatalf("prefetch lost class or CD: %v", query)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("prefetch did not reach upstream")
+			}
+			return
+		}
+	}
+	t.Fatal("missing CH/CD cache entry")
+}
+
+func TestDNSSECResponseAssemblyFromSharedCache(t *testing.T) {
+	var calls atomic.Int32
+	srv := newFlightTestServer(t, func(w dns.ResponseWriter, query *dns.Msg) {
+		calls.Add(1)
+		name := query.Question[0].Name
+		response := new(dns.Msg)
+		response.SetReply(query)
+		sig := &dns.RRSIG{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 100},
+			TypeCovered: dns.TypeA, Algorithm: 8, Labels: 2, OrigTtl: 100, Expiration: 2000000000, Inception: 1700000000, KeyTag: 1, SignerName: "example.", Signature: "AQ=="}
+		switch {
+		case name == "missing.example.":
+			response.Rcode = dns.RcodeNameError
+			response.Ns = []dns.RR{
+				&dns.SOA{Hdr: dns.RR_Header{Name: "example.", Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 100}, Ns: "ns.example.", Mbox: "hostmaster.example.", Minttl: 100},
+				&dns.NSEC{Hdr: dns.RR_Header{Name: "example.", Rrtype: dns.TypeNSEC, Class: dns.ClassINET, Ttl: 100}, NextDomain: "z.example.", TypeBitMap: []uint16{dns.TypeSOA, dns.TypeNSEC, dns.TypeRRSIG}},
+				sig,
+			}
+		case query.Question[0].Qtype == dns.TypeRRSIG:
+			response.Answer = []dns.RR{sig}
+		default:
+			response.Answer = []dns.RR{
+				&dns.A{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 100}, A: net.IPv4(192, 0, 2, 1)},
+				sig,
+			}
+		}
+		response.SetEdns0(1232, true)
+		if err := w.WriteMsg(response); err != nil {
+			t.Errorf("write upstream: %v", err)
+		}
+	})
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	listener := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(srv.handleQuery), NotifyStartedFunc: func() { close(ready) }}
+	go func() { _ = listener.ActivateAndServe() }()
+	<-ready
+	defer listener.Shutdown()
+	client := &dns.Client{Net: "udp", Timeout: time.Second}
+	exchange := func(name string, qtype uint16, edns, do bool) *dns.Msg {
+		t.Helper()
+		query := new(dns.Msg)
+		query.SetQuestion(name, qtype)
+		if edns {
+			query.SetEdns0(1232, do)
+		}
+		response, _, err := client.Exchange(query, pc.LocalAddr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	for _, name := range []string{"signed.example.", "missing.example."} {
+		plain := exchange(name, dns.TypeA, false, false)
+		if plain.IsEdns0() != nil {
+			t.Fatalf("plain response has OPT: %v", plain)
+		}
+		for _, rr := range append(plain.Answer, plain.Ns...) {
+			if rr.Header().Rrtype == dns.TypeRRSIG || rr.Header().Rrtype == dns.TypeNSEC {
+				t.Fatalf("plain response contains DNSSEC proof: %v", plain)
+			}
+		}
+		edns := exchange(name, dns.TypeA, true, false)
+		if edns.IsEdns0() == nil || edns.IsEdns0().Do() {
+			t.Fatalf("DO=0 response has wrong OPT: %v", edns)
+		}
+		for _, rr := range append(edns.Answer, edns.Ns...) {
+			if rr.Header().Rrtype == dns.TypeRRSIG || rr.Header().Rrtype == dns.TypeNSEC {
+				t.Fatalf("DO=0 response contains DNSSEC proof: %v", edns)
+			}
+		}
+		secure := exchange(name, dns.TypeA, true, true)
+		if secure.IsEdns0() == nil || !secure.IsEdns0().Do() {
+			t.Fatalf("DO response missing OPT: %v", secure)
+		}
+		foundSig, foundNSEC := false, false
+		for _, rr := range append(secure.Answer, secure.Ns...) {
+			foundSig = foundSig || rr.Header().Rrtype == dns.TypeRRSIG
+			foundNSEC = foundNSEC || rr.Header().Rrtype == dns.TypeNSEC
+		}
+		if !foundSig || (name == "missing.example." && !foundNSEC) {
+			t.Fatalf("DO cache hit missing DNSSEC records: %v", secure)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("upstream calls = %d, want two shared cache entries", calls.Load())
+	}
+	explicit := exchange("signed.example.", dns.TypeRRSIG, false, false)
+	if len(explicit.Answer) != 1 || explicit.Answer[0].Header().Rrtype != dns.TypeRRSIG {
+		t.Fatalf("explicit RRSIG query was filtered: %v", explicit)
 	}
 }

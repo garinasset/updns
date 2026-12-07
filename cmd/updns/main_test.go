@@ -191,7 +191,6 @@ func TestWriteStatusOutput(t *testing.T) {
 		CacheTypes: []uint16{dns.TypeA, dns.TypeHTTPS, 65400}, CachePrefetch: true, Entries: 12,
 		Ranking: []cache.EntryStatus{{
 			Domain: "example.com.", QueryType: dns.TypeHTTPS, HitCount: 42,
-			EDNS: true, DNSSEC: true, Profile: "EDNS+DO",
 		}},
 	}
 	status.Sockets = &resolver.UpstreamSockets{UDP: 1, TCP: 2, DoT: 3, DoH: 4}
@@ -200,8 +199,8 @@ func TestWriteStatusOutput(t *testing.T) {
 	writeStatusOutput(&output, status)
 	text := output.String()
 	for _, want := range []string{"Status       : Running", "Listen       : :53 UDP / TCP", "Sockets      : UDP 1 / TCP 2 / DoT 3 / DoH 4", "In-Flight    : UDP 4 / TCP 0 / DoT 1 / DoH 8", "Entries      : 12 / 2048",
-		"Record Types : A, HTTPS, TYPE65400", "Prefetch     : Enabled", "example.com.", "TYPE", "PROFILE", "HIT COUNT",
-		"HTTPS", "EDNS+DO", "42", "Showing 1 of 12 entries"} {
+		"Record Types : A, HTTPS, TYPE65400", "Prefetch     : Enabled", "example.com.", "TYPE", "HIT COUNT",
+		"HTTPS", "42", "Showing 1 of 12 entries"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status output does not contain %q:\n%s", want, text)
 		}
@@ -210,14 +209,12 @@ func TestWriteStatusOutput(t *testing.T) {
 		}
 	}
 	ranking := text[strings.Index(text, "CACHE HIT RANKING"):]
-	if strings.Index(ranking, "TYPE") > strings.Index(ranking, "PROFILE") ||
-		strings.Index(ranking, "PROFILE") > strings.Index(ranking, "HIT COUNT") {
-		t.Fatalf("ranking columns are not ordered TYPE, PROFILE, HIT COUNT:\n%s", ranking)
+	if strings.Contains(ranking, "PROFILE") || strings.Index(ranking, "TYPE") > strings.Index(ranking, "HIT COUNT") {
+		t.Fatalf("ranking columns are not ordered TYPE, HIT COUNT:\n%s", ranking)
 	}
 	header := strings.SplitN(ranking, "\n", 3)[2]
-	if strings.Index(header, "PROFILE")-strings.Index(header, "TYPE")-rankingTypeWidth != rankingColumnGap ||
-		strings.Index(header, "HIT COUNT")-strings.Index(header, "PROFILE")-rankingProfileWidth != rankingColumnGap {
-		t.Fatalf("PROFILE spacing is not equal on both sides:\n%s", ranking)
+	if strings.Index(header, "HIT COUNT")-strings.Index(header, "TYPE")-rankingTypeWidth != rankingColumnGap {
+		t.Fatalf("incorrect ranking column spacing:\n%s", ranking)
 	}
 	if strings.Index(text, "Record Types") > strings.Index(text, "Prefetch") {
 		t.Errorf("record types must precede prefetch:\n%s", text)
