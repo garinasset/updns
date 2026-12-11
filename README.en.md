@@ -138,7 +138,7 @@ cp /tmp/updns-public.pem /etc/apk/keys/updns.pem
 # Configure the package repository
 . /etc/openwrt_release
 RELEASE="${DISTRIB_RELEASE%.*}"
-ARCH="$(apk --print-arch)"
+ARCH="$DISTRIB_ARCH"
 echo "https://downloads.garinasset.com/updns/openwrt/${RELEASE}/${ARCH}/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
 
 # Update package indexes and install packages
