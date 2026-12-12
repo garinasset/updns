@@ -61,34 +61,34 @@ graph TD
 ```text
 OpenWrt → ~ # updns google.com
 
-╭─ updns ───────────────────────────────────────────────────────────────────────────────────────────╮
+╭─ updns ──────────────────────────────────────────────────────────────────╮
 │
 │  DOMAIN
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  ──────────────────────────────────────────────────────────────────────
 │  Domain       : google.com.
 │  Query Type   : A / AAAA
 │  Query Path   : Cache Hit
 │
 │  DNS RESOLUTION
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  ──────────────────────────────────────────────────────────────────────
 │  Matched Rule : US Access
 │  Upstream     : A=Google-DoH / AAAA=Google-DoH
 │  Action       : IPv4 + IPv6
 │  Response     : NOERROR
 │
 │  NFT SETS
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  ──────────────────────────────────────────────────────────────────────
 │  IPv4         : inet/fw4/us4
 │                 ✓ Contains resolved IPv4
 │  IPv6         : inet/fw4/us6
 │                 ✓ Contains resolved IPv6
 │
 │  ANSWERS
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  ──────────────────────────────────────────────────────────────────────
 │  • 142.251.218.174
 │  • 2607:f8b0:4005:80a::200e
 │
-╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰──────────────────────────────────────────────────────────────────────────╯
 
 ```
 
@@ -97,50 +97,43 @@ OpenWrt → ~ # updns google.com
 ```text
 OpenWrt → ~ # updns status
 
-╭─ SERVICE ────────────────────────────────────────────────────────────────────────────────────────╮
-│  Status       : Running                                                                          │
-│  Listen       : :53 UDP / TCP                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ CACHE ──────────────────────────────────────────────────────────────────────────────────────────╮
-│  Status       : Enabled                                                                          │
-│  Entries      : 2048 / 2048                                                                      │
-│  Record Types : A, AAAA, CNAME, HTTPS, SRV, SVCB                                                 │
-│  Prefetch     : Enabled                                                                          │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ CACHE HIT RANKING ──────────────────────────────────────────────────────────────────────────────╮
-│  DOMAIN                                                                  TYPE        HIT COUNT   │
-│  gateway.fe.apple-dns.cn.                                                HTTPS            1799  █│
-│  k128-inapp.gslb.ksyuncdn.com.                                           HTTPS            1771  ││
-│  main.vscode-cdn.net.                                                    A                1701  ││
-│  main.vscode-cdn.net.                                                    AAAA             1700  ││
-│  example.com.                                                            A                1643  ││
-│  example.com.                                                            AAAA             1484  ││
-│  _dns.resolver.arpa.                                                     SVCB             1482  ││
-│  imap.mail-aipo.apple-dns.cn.                                            A                1423  ││
-│  account.xiaomi.com.                                                     A                1421  ││
-│  stock.xueqiu.com.                                                       A                1420  ││
-│  connectivity-check.ubuntu.com.                                          A                1408  ││
-│  connectivity-check.ubuntu.com.                                          AAAA             1407  ││
-│  update.code.visualstudio.com.                                           A                1406  ││
-│  update.code.visualstudio.com.                                           HTTPS            1397  ││
-│  update.code.visualstudio.com.                                           AAAA             1387  ││
-│  otheve.beacon.qq.com.                                                   A                1308  ││
-│  h.trace.qq.com.                                                         A                1296  ││
-│  otheve.beacon.qq.com.                                                   AAAA             1289  ││
-│  h.trace.qq.com.                                                         AAAA             1284  ││
-│  imap.gmail.com.                                                         A                1253  ││
-│  main.vscode-cdn.net.                                                    HTTPS            1251  ││
-│  www.mem.gov.cn.                                                         A                1242  ││
-│  www.mem.gov.cn.                                                         AAAA             1242  ││
-│  apple.com.                                                              A                1211  ││
-│  zdscxx.moa.gov.cn.                                                      A                1182  ││
-│  zdscxx.moa.gov.cn.                                                      AAAA             1182  ││
-│  apple.com.                                                              AAAA             1176  ││
-│  gateway.fe2.apple-dns.net.                                              AAAA             1159  ││
-│  gateway.fe2.apple-dns.net.                                              A                1157  ││
-│  gcp-us-west1-1.origin.onrender.com.cdn.cloudflare.net.                  A                1097  ││
-│  weatherkit-apple-com.v.aaplimg.com.                                     A                1060  ││
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ SERVICE ───────────────────────────────────────────────────────────────╮
+│  Status       : Running                                                 │
+│  Listen       : :53 UDP / TCP                                           │
+╰─────────────────────────────────────────────────────────────────────────╯
+╭─ CACHE ─────────────────────────────────────────────────────────────────╮
+│  Status       : Enabled                                                 │
+│  Entries      : 2048 / 2048                                             │
+│  Record Types : A, AAAA, CNAME, HTTPS, SRV, SVCB                        │
+│  Prefetch     : Enabled                                                 │
+╰─────────────────────────────────────────────────────────────────────────╯
+╭─ CACHE HIT RANKING ─────────────────────────────────────────────────────╮
+│  DOMAIN                                         TYPE        HIT COUNT   │
+│  k128-inapp.gslb.ksyuncdn.com.                  HTTPS            1784  █│
+│  main.vscode-cdn.net.                           A                1707  ││
+│  main.vscode-cdn.net.                           AAAA             1706  ││
+│  example.com.                                   A                1643  ││
+│  _dns.resolver.arpa.                            SVCB             1489  ││
+│  example.com.                                   AAAA             1484  ││
+│  imap.mail-aipo.apple-dns.cn.                   A                1439  ││
+│  stock.xueqiu.com.                              A                1439  ││
+│  account.xiaomi.com.                            A                1421  ││
+│  update.code.visualstudio.com.                  A                1414  ││
+│  connectivity-check.ubuntu.com.                 A                1413  ││
+│  connectivity-check.ubuntu.com.                 AAAA             1412  ││
+│  update.code.visualstudio.com.                  HTTPS            1405  ││
+│  update.code.visualstudio.com.                  AAAA             1395  ││
+│  otheve.beacon.qq.com.                          A                1308  ││
+│  h.trace.qq.com.                                A                1296  ││
+│  otheve.beacon.qq.com.                          AAAA             1289  ││
+│  h.trace.qq.com.                                AAAA             1284  ││
+│  imap.gmail.com.                                A                1259  ││
+│  main.vscode-cdn.net.                           HTTPS            1257  ││
+│  www.mem.gov.cn.                                A                1252  ││
+│  www.mem.gov.cn.                                AAAA             1252  ││
+│  apple.com.                                     A                1217  ││
+│  zdscxx.moa.gov.cn.                             A                1191  ││
+╰─────────────────────────────────────────────────────────────────────────╯
 q quit | Wheel/↑↓ PgUp/PgDn | 2048 entries | 1s
 ```
 
@@ -150,33 +143,34 @@ q quit | Wheel/↑↓ PgUp/PgDn | 2048 entries | 1s
 # MX record
 OpenWrt → ~ # updns google.com MX
 
-╭─ updns ───────────────────────────────────────────────────────────────────────────────────────────╮
+╭─ updns ──────────────────────────────────────────────────────────────────╮
 │
 │  DOMAIN
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  ──────────────────────────────────────────────────────────────────────
 │  Domain       : google.com.
 │  Query Type   : MX
 │  Query Path   : Upstream Query
 │
 │  DNS RESOLUTION
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  ──────────────────────────────────────────────────────────────────────
 │  Matched Rule : US Access
 │  Upstream     : MX=Google-DoH
 │  Action       : IPv4 + IPv6
 │  Response     : NOERROR
 │
 │  NFT SETS
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  ──────────────────────────────────────────────────────────────────────
 │  IPv4         : inet/fw4/us4
 │                 — resolved IPv4 query unavailable
 │  IPv6         : inet/fw4/us6
 │                 — resolved IPv6 query unavailable
 │
 │  ANSWERS
-│  ───────────────────────────────────────────────────────────────────────────────────────────────
-│  • google.com. 49 IN MX 10 smtp.google.com.
+│  ──────────────────────────────────────────────────────────────────────
+│  • google.com. 3 IN MX 10 smtp.google.com.
 │
-╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰──────────────────────────────────────────────────────────────────────────╯
+
 ```
 
 ## 🖥️ LuCI Support
