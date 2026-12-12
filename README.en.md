@@ -183,11 +183,11 @@ After installing `updns` and the LuCI app, go to **Services → Turnout DNS** in
 
 ### Version Support
 
-The official package feed currently provides prebuilt **APK** packages only for **OpenWrt 25.12** and the corresponding architectures. Prebuilt packages are not provided for older OpenWrt major releases. To use it on another version, manually compile it using the matching OpenWrt SDK or source environment.
+The official package feed provides support starting with **OpenWrt 25.12**. To use it on another version, compile it manually.
 
 ### Installation Steps
 
-The following instructions apply to OpenWrt `25.12`:
+Before starting, confirm that the device is running **OpenWrt 25.12** or later:
 
 ```sh
 # Download the package feed signing public key
