@@ -56,63 +56,135 @@ graph TD
 
 ## 💻 DNS 审计
 
-### 审计 A/AAAA 记录
-
-```sh
-updns <domain>
-```
+### A/AAAA 记录示例
 
 ```text
-root@OpenWrt:~# updns google.com
+OpenWrt → ~ # updns google.com
 
-╭─ updns ──────────────────────────────────────────╮
+╭─ updns ───────────────────────────────────────────────────────────────────────────────────────────╮
 │
 │  DOMAIN
-│  ──────────────────────────────────────────────
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
 │  Domain       : google.com.
 │  Query Type   : A / AAAA
 │  Query Path   : Cache Hit
 │
 │  DNS RESOLUTION
-│  ──────────────────────────────────────────────
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
 │  Matched Rule : US Access
 │  Upstream     : A=Google-DoH / AAAA=Google-DoH
 │  Action       : IPv4 + IPv6
 │  Response     : NOERROR
 │
 │  NFT SETS
-│  ──────────────────────────────────────────────
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
 │  IPv4         : inet/fw4/us4
 │                 ✓ Contains resolved IPv4
 │  IPv6         : inet/fw4/us6
 │                 ✓ Contains resolved IPv6
 │
 │  ANSWERS
-│  ──────────────────────────────────────────────
-│  • 142.251.219.142
-│  • 2607:f8b0:4005:818::200e
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  • 142.251.218.174
+│  • 2607:f8b0:4005:80a::200e
 │
-╰──────────────────────────────────────────────────╯
+╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+
 ```
 
-### 运行时仪表盘
+### 仪表盘示例
 
-通过交互式终端界面实时查看服务运行状态、DNS 缓存统计、主动预取状态及缓存命中排行。
+```text
+OpenWrt → ~ # updns status
 
-```sh
-updns status
+╭─ SERVICE ────────────────────────────────────────────────────────────────────────────────────────╮
+│  Status       : Running                                                                          │
+│  Listen       : :53 UDP / TCP                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ CACHE ──────────────────────────────────────────────────────────────────────────────────────────╮
+│  Status       : Enabled                                                                          │
+│  Entries      : 2048 / 2048                                                                      │
+│  Record Types : A, AAAA, CNAME, HTTPS, SRV, SVCB                                                 │
+│  Prefetch     : Enabled                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ CACHE HIT RANKING ──────────────────────────────────────────────────────────────────────────────╮
+│  DOMAIN                                                                  TYPE        HIT COUNT   │
+│  gateway.fe.apple-dns.cn.                                                HTTPS            1799  █│
+│  k128-inapp.gslb.ksyuncdn.com.                                           HTTPS            1771  ││
+│  main.vscode-cdn.net.                                                    A                1701  ││
+│  main.vscode-cdn.net.                                                    AAAA             1700  ││
+│  example.com.                                                            A                1643  ││
+│  example.com.                                                            AAAA             1484  ││
+│  _dns.resolver.arpa.                                                     SVCB             1482  ││
+│  imap.mail-aipo.apple-dns.cn.                                            A                1423  ││
+│  account.xiaomi.com.                                                     A                1421  ││
+│  stock.xueqiu.com.                                                       A                1420  ││
+│  connectivity-check.ubuntu.com.                                          A                1408  ││
+│  connectivity-check.ubuntu.com.                                          AAAA             1407  ││
+│  update.code.visualstudio.com.                                           A                1406  ││
+│  update.code.visualstudio.com.                                           HTTPS            1397  ││
+│  update.code.visualstudio.com.                                           AAAA             1387  ││
+│  otheve.beacon.qq.com.                                                   A                1308  ││
+│  h.trace.qq.com.                                                         A                1296  ││
+│  otheve.beacon.qq.com.                                                   AAAA             1289  ││
+│  h.trace.qq.com.                                                         AAAA             1284  ││
+│  imap.gmail.com.                                                         A                1253  ││
+│  main.vscode-cdn.net.                                                    HTTPS            1251  ││
+│  www.mem.gov.cn.                                                         A                1242  ││
+│  www.mem.gov.cn.                                                         AAAA             1242  ││
+│  apple.com.                                                              A                1211  ││
+│  zdscxx.moa.gov.cn.                                                      A                1182  ││
+│  zdscxx.moa.gov.cn.                                                      AAAA             1182  ││
+│  apple.com.                                                              AAAA             1176  ││
+│  gateway.fe2.apple-dns.net.                                              AAAA             1159  ││
+│  gateway.fe2.apple-dns.net.                                              A                1157  ││
+│  gcp-us-west1-1.origin.onrender.com.cdn.cloudflare.net.                  A                1097  ││
+│  weatherkit-apple-com.v.aaplimg.com.                                     A                1060  ││
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+q quit | Wheel/↑↓ PgUp/PgDn | 2048 entries | 1s
 ```
 
-### 审计指定类型的 DNS 记录
+### 指定 DNS 查询类型示例
 
-```sh
-# 例如 MX 记录
-updns example.com MX
+```text
+# MX 记录
+OpenWrt → ~ # updns google.com MX
+
+╭─ updns ───────────────────────────────────────────────────────────────────────────────────────────╮
+│
+│  DOMAIN
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  Domain       : google.com.
+│  Query Type   : MX
+│  Query Path   : Upstream Query
+│
+│  DNS RESOLUTION
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  Matched Rule : US Access
+│  Upstream     : MX=Google-DoH
+│  Action       : IPv4 + IPv6
+│  Response     : NOERROR
+│
+│  NFT SETS
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  IPv4         : inet/fw4/us4
+│                 — resolved IPv4 query unavailable
+│  IPv6         : inet/fw4/us6
+│                 — resolved IPv6 query unavailable
+│
+│  ANSWERS
+│  ───────────────────────────────────────────────────────────────────────────────────────────────
+│  • google.com. 49 IN MX 10 smtp.google.com.
+│
+╰───────────────────────────────────────────────────────────────────────────────────────────────────╯
+
 ```
 
 ## 🖥️ LuCI 支持
 
 安装 updns 与 LuCI 应用后，在 OpenWrt 管理界面进入 **服务 → 道岔 DNS** 即可配置使用。
+
+![luci 图片截图示例](docs/assets/screenshot.png)
 
 ## 📦 安装
 
@@ -137,9 +209,7 @@ cp /tmp/updns-public.pem /etc/apk/keys/updns.pem
 
 # 配置软件源
 . /etc/openwrt_release
-RELEASE="${DISTRIB_RELEASE%.*}"
-ARCH="$DISTRIB_ARCH"
-echo "https://downloads.garinasset.com/updns/openwrt/${RELEASE}/${ARCH}/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
+echo "https://downloads.garinasset.com/updns/openwrt/${DISTRIB_RELEASE%.*}/${DISTRIB_ARCH}/packages.adb" >> /etc/apk/repositories.d/customfeeds.list
 
 # 更新软件源并安装软件包
 apk update
@@ -170,8 +240,6 @@ apk add updns luci-app-updns luci-i18n-updns-zh-cn
 ## 许可证与商业支持
 
 本项目按 [Mozilla Public License 2.0（MPL-2.0）](./LICENSE) 发布，允许个人及商业使用。分发或修改受 MPL 覆盖的代码时，请遵守许可证中关于保留声明和提供对应源代码的要求。第三方组件许可证见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
-
-本次许可切换不追溯改变已发布版本的既有授权；历史版本仍以其随附的许可证为准。
 
 OpenWrt 二进制包及其对应的版本化源码归档可在[下载站](https://downloads.garinasset.com/updns/openwrt/)获取。
 
