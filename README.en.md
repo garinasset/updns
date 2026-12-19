@@ -177,8 +177,6 @@ OpenWrt → ~ # updns google.com MX
 
 After installing `updns` and the LuCI app, go to **Services → Turnout DNS** in the OpenWrt management interface to configure it.
 
-![LuCI screenshot example](docs/assets/screenshot.en.png)
-
 ## 📦 Installation
 
 ### Version Support
@@ -205,7 +203,7 @@ echo "https://downloads.garinasset.com/updns/openwrt/${DISTRIB_RELEASE%.*}/${DIS
 
 # Update the package feed and install packages
 apk update
-apk add updns luci-app-updns luci-i18n-updns-zh-cn
+apk add updns luci-app-updns
 ```
 
 Do not use `--allow-untrusted` to install packages from the feed, as this could bypass package trust verification. After upgrading firmware or changing the device architecture, recheck the feed URL and package compatibility.

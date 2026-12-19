@@ -177,8 +177,6 @@ OpenWrt → ~ # updns google.com MX
 
 安装 updns 与 LuCI 应用后，在 OpenWrt 管理界面进入 **服务 → 道岔 DNS** 即可配置使用。
 
-![luci 图片截图示例](docs/assets/screenshot.png)
-
 ## 📦 安装
 
 ### 版本支持说明
