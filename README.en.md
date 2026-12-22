@@ -232,5 +232,3 @@ See [docs/GUIDE.en.md](./docs/GUIDE.en.md) for complete feature descriptions, bu
 This project is released under the [Mozilla Public License 2.0 (MPL-2.0)](./LICENSE), permitting personal and commercial use. When distributing or modifying MPL-covered code, comply with the license requirements for preserving notices and making the corresponding source code available. Third-party component licenses are listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
 OpenWrt binary packages and their corresponding versioned source archives are available from the [download site](https://downloads.garinasset.com/updns/openwrt/).
-
-For paid technical support or custom development, contact contact@garinasset.com.

@@ -233,5 +233,3 @@ apk add updns luci-app-updns luci-i18n-updns-zh-cn
 本项目按 [Mozilla Public License 2.0（MPL-2.0）](./LICENSE) 发布，允许个人及商业使用。分发或修改受 MPL 覆盖的代码时，请遵守许可证中关于保留声明和提供对应源代码的要求。第三方组件许可证见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
 OpenWrt 二进制包及其对应的版本化源码归档可在[下载站](https://downloads.garinasset.com/updns/openwrt/)获取。
-
-如需付费技术支持或定制开发，请发送邮件至 contact@garinasset.com 洽谈；

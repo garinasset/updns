@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  OPENWRT_RELEASE: 25.12.6
+  OPENWRT_RELEASE: 25.12.7
   PAGE_URL: https://downloads.garinasset.com/updns
 
 jobs:
