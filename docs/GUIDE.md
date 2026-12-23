@@ -432,7 +432,7 @@ make lint
 - 后端：[`openwrt/updns/Makefile`](../openwrt/updns/Makefile) 中的 `PKG_RELEASE`
 - LuCI 与翻译：[`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile) 中的 `PKG_VERSION` 或 `PKG_RELEASE`
 
-脚本先准备构建所需的宿主工具，再跳过软件包依赖的自动编译；APK 仍声明运行时依赖，安装时需要可用的软件源提供这些依赖。
+脚本先准备工具链软件包和构建所需的宿主工具，再跳过其他软件包依赖的自动编译；APK 仍声明运行时依赖，安装时需要可用的软件源提供这些依赖。
 
 生成的 APK 位于 SDK 的 `bin/packages/x86_64/` 下，分别在 `packages/` 和 `luci/` 子目录中。具体文件名以 SDK 输出为准。
 

@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 GO_HOST = "package/feeds/packages/golang/host/compile"
+TOOLCHAIN = "package/toolchain/compile"
 LUA_HOST = "package/feeds/base/lua/host/compile"
 LUCI_HOST = "package/feeds/luci/luci-base/host/compile"
 BACKEND = "package/updns/compile"
@@ -70,10 +71,10 @@ class BuildOpenWrtTests(unittest.TestCase):
         self.assertIn("NO_DEPS=1", commands[package_index])
         self.assertTrue(all(target in commands[package_index] for target in package_targets))
 
-    def test_ci_backend_prepares_go_before_skipping_dependencies(self):
+    def test_ci_backend_prepares_toolchain_and_go_before_skipping_dependencies(self):
         result = self.run_script("build-openwrt-ci.sh", ROOT, self.sdk, "backend")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_prepared_before_build(self.commands(), [GO_HOST], [BACKEND])
+        self.assert_prepared_before_build(self.commands(), [TOOLCHAIN, GO_HOST], [BACKEND])
 
     def test_ci_luci_prepares_tools_before_skipping_dependencies(self):
         result = self.run_script("build-openwrt-ci.sh", ROOT, self.sdk, "luci")
@@ -84,11 +85,17 @@ class BuildOpenWrtTests(unittest.TestCase):
         result = self.run_script("build-openwrt.sh", self.sdk)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_prepared_before_build(
-            self.commands(), [GO_HOST, LUA_HOST, LUCI_HOST], [BACKEND, LUCI]
+            self.commands(), [TOOLCHAIN, GO_HOST, LUA_HOST, LUCI_HOST], [BACKEND, LUCI]
         )
 
     def test_host_preparation_failure_stops_package_build(self):
         self.env["FAIL_MAKE_TARGET"] = GO_HOST
+        result = self.run_script("build-openwrt-ci.sh", ROOT, self.sdk, "backend")
+        self.assertEqual(result.returncode, 23)
+        self.assertFalse(any(BACKEND in command for command in self.commands()))
+
+    def test_toolchain_preparation_failure_stops_package_build(self):
+        self.env["FAIL_MAKE_TARGET"] = TOOLCHAIN
         result = self.run_script("build-openwrt-ci.sh", ROOT, self.sdk, "backend")
         self.assertEqual(result.returncode, 23)
         self.assertFalse(any(BACKEND in command for command in self.commands()))

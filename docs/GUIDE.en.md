@@ -430,7 +430,7 @@ The script synchronizes feeds, builds `updns` and `luci-app-updns`, and generate
 - Backend: `PKG_RELEASE` in [`openwrt/updns/Makefile`](../openwrt/updns/Makefile)
 - LuCI and translation: `PKG_VERSION` or `PKG_RELEASE` in [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile)
 
-The script prepares the required host tools, then skips automatic compilation of package dependencies. The APKs still declare runtime dependencies, which must be available from a package repository at installation.
+The script prepares the toolchain packages and required host tools, then skips automatic compilation of other package dependencies. The APKs still declare runtime dependencies, which must be available from a package repository at installation.
 
 APKs are under the SDK's `bin/packages/x86_64/`, in `packages/` and `luci/`. Use the actual output filenames.
 
