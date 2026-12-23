@@ -450,61 +450,49 @@ function listConfiguredUpstreams(localResolvers) {
 }
 
 function listNFTSets(reply) {
-	var output = reply && reply.stdout || '';
 	var sets = { ipv4: [], ipv6: [] };
 	var seen = {};
-	var table = null;
-	var currentSet = null;
+	var document;
 
 	if (reply && reply.error)
 		return { values: [], ipv4Values: [], ipv6Values: [], error: reply.error };
 
-	String(output).split(/\r?\n/).forEach(function(line) {
-		var match;
-		var wasInSet = !!currentSet;
-		var startedSet = false;
+	if (!reply || reply.code !== 0)
+		return { values: [], ipv4Values: [], ipv6Values: [],
+			error: reply && reply.stderr || _('nft exited with status %s').format(reply && reply.code) };
 
-		if (!currentSet) {
-			match = line.match(/^\s*table\s+(\S+)\s+(\S+)\s*\{/);
-			if (match) {
-				table = { family: match[1], name: match[2] };
+	try {
+		document = JSON.parse(reply.stdout);
+		if (!document || !Array.isArray(document.nftables))
+			throw new Error(_('Invalid nftables JSON output.'));
+
+		document.nftables.forEach(function(item) {
+			var set = item && item.set;
+			if (!set)
 				return;
+			if (typeof set.family !== 'string' || !set.family ||
+				typeof set.table !== 'string' || !set.table ||
+				typeof set.name !== 'string' || !set.name)
+				throw new Error(_('Invalid nftables JSON output.'));
+
+			var family = set.type === 'ipv4_addr' ? 'ipv4' :
+				(set.type === 'ipv6_addr' ? 'ipv6' : null);
+			if (!family)
+				return;
+
+			var value = set.family + '/' + set.table + '/' + set.name;
+			if (!seen[value]) {
+				seen[value] = true;
+				sets[family].push({
+					value: value,
+					label: set.table + '/' + set.name + ' (' + set.family + ')'
+				});
 			}
-
-			match = line.match(/^\s*set\s+(\S+)\s*\{/);
-			if (match && table) {
-				currentSet = { name: match[1], depth: 0, type: null };
-				startedSet = true;
-			}
-		}
-
-		if (currentSet) {
-			match = line.match(/^\s*type\s+(.+?)\s*$/);
-			if (match)
-				currentSet.type = match[1];
-
-			currentSet.depth += (line.match(/\{/g) || []).length;
-			currentSet.depth -= (line.match(/\}/g) || []).length;
-			if (currentSet.depth <= 0) {
-				var family = currentSet.type === 'ipv4_addr' ? 'ipv4' :
-					(currentSet.type === 'ipv6_addr' ? 'ipv6' : null);
-				if (family) {
-					var value = table.family + '/' + table.name + '/' + currentSet.name;
-					if (!seen[value]) {
-						seen[value] = true;
-						sets[family].push({
-							value: value,
-							label: table.name + '/' + currentSet.name + ' (' + table.family + ')'
-						});
-					}
-				}
-				currentSet = null;
-			}
-		}
-
-		if (!wasInSet && !startedSet && /^\s*}\s*$/.test(line))
-			table = null;
-	});
+		});
+	}
+	catch (error) {
+		return { values: [], ipv4Values: [], ipv6Values: [], error: error };
+	}
 
 	sets.ipv4.sort(function(a, b) { return a.label.localeCompare(b.label); });
 	sets.ipv6.sort(function(a, b) { return a.label.localeCompare(b.label); });
@@ -939,7 +927,7 @@ return view.extend({
 			callCacheSize('/tmp/updns_cache_size').catch(function(error) {
 				return { error: error };
 			}),
-			fs.exec('/usr/sbin/nft', [ 'list', 'sets' ]).catch(function(error) {
+			fs.exec('/usr/sbin/nft', [ '-j', '-t', 'list', 'sets' ]).catch(function(error) {
 				return { error: error, stdout: '' };
 			})
 		]);
@@ -953,6 +941,7 @@ return view.extend({
 		var configuredUpstreams = uci.sections('updns', 'upstream') || [];
 		var localResolvers = parseLocalResolvers(resolv.resolv, configuredUpstreams);
 		var nftResult = listNFTSets(data[3]);
+		data[3] = null;
 		var m = new form.Map('updns', _('Turnout DNS'),
 			_('Turnout DNS (application name: updns) is a local DNS server for OpenWrt. Compared with dnsmasq, it offers more flexible DNS routing and nftables set integration, along with DoT/DoH upstream support, proactive prefetching, ad blocking, and DNS auditing.'));
 		var s, o, ipv4NFTOption, ipv6NFTOption;

@@ -395,7 +395,7 @@ config rule 'example_rule'
 | 后端默认 UCI 配置        | [`updns`](../openwrt/updns/root/etc/config/updns)                                                                               |
 | 包元数据和依赖           | [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile)、[`openwrt/updns/Makefile`](../openwrt/updns/Makefile) |
 
-页面从 UCI 读取和保存配置；本地 resolver 项会显示为自动生成的 `local-resolv-N` 上游。全局上游顺序用于无普通规则及兜底规则命中时的候选组顺序；规则显式选择的上游仍按规则自身列表排序，实际查询遵循所选策略。服务状态来自 rpcd `service.list`；已缓存条目来自 `/tmp/updns_cache_size`。nftables 集合由页面调用 `nft list sets` 获取，并根据集合类型分别筛选 IPv4 与 IPv6 集合。域名列表通过 rpcd 文件接口读写。
+页面从 UCI 读取和保存配置；本地 resolver 项会显示为自动生成的 `local-resolv-N` 上游。全局上游顺序用于无普通规则及兜底规则命中时的候选组顺序；规则显式选择的上游仍按规则自身列表排序，实际查询遵循所选策略。服务状态来自 rpcd `service.list`；已缓存条目来自 `/tmp/updns_cache_size`。页面调用 `nft -j -t list sets` 获取不含集合成员的 JSON 定义，并根据集合类型分别筛选 IPv4 与 IPv6 集合；后端通过 `nftables-json` 的 JSON 接口读取和操作集合。域名列表通过 rpcd 文件接口读写。
 
 服务启用且进程暂未运行时，配置正在应用显示“应用中”；应用结束后进程仍未运行则显示“不可用”。
 
@@ -432,8 +432,6 @@ make lint
 - 后端：[`openwrt/updns/Makefile`](../openwrt/updns/Makefile) 中的 `PKG_RELEASE`
 - LuCI 与翻译：[`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile) 中的 `PKG_VERSION` 或 `PKG_RELEASE`
 
-脚本先准备工具链软件包和构建所需的宿主工具，再跳过其他软件包依赖的自动编译；APK 仍声明运行时依赖，安装时需要可用的软件源提供这些依赖。
-
 生成的 APK 位于 SDK 的 `bin/packages/x86_64/` 下，分别在 `packages/` 和 `luci/` 子目录中。具体文件名以 SDK 输出为准。
 
 ### 安装 APK (本地构建)
@@ -465,7 +463,7 @@ apk add --allow-untrusted \
 - **服务未运行**：检查 `/etc/config/updns` 中 `general.enabled`，查看 `logread -e updns`，并确认监听端口未被占用。
 - **上游查询失败**：检查上游地址、协议和网络连通性；将 `log_level` 调为 `debug` 获取更多信息。
 - **缓存未生效**：确认 `cache_enabled=1`；`nxdomain`、`zeroip` 规则直接应答，不查询上游、不读写缓存、不做预取。上游返回的 NXDOMAIN 只有符合负缓存条件时才缓存。
-- **nftables 更新失败**：确认 `nftables` 已安装、目标集合已创建，且集合类型与地址族匹配。
+- **nftables 更新失败**：确认 `nftables-json` 已安装、目标集合已创建，且集合类型与地址族匹配。
 - **LuCI 无法读取数据**：核对 rpcd ACL 是否包含所需的 UCI、文件或命令权限，并重载 rpcd/LuCI 服务。
 
 updns 的常规日志由 procd 收集，可通过 `logread` 查看。DNS 查询逐条日志需同时启用 `log_query`。

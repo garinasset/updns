@@ -54,9 +54,8 @@ CONFIG_LUCI_LANG_zh_Hans=y
 EOF
 make defconfig
 if [ "$mode" = backend ]; then
-	make V=s NO_DEPS= CONFIG_AUTOREMOVE= package/toolchain/compile package/feeds/packages/golang/host/compile
-	make V=s NO_DEPS=1 CONFIG_AUTOREMOVE= package/updns/compile
+	make V=s CONFIG_AUTOREMOVE= package/updns/compile
 else
-	make NO_DEPS= CONFIG_AUTOREMOVE= package/feeds/base/lua/host/compile package/feeds/luci/luci-base/host/compile
+	make CONFIG_AUTOREMOVE= package/feeds/base/lua/host/compile package/feeds/luci/luci-base/host/compile
 	make NO_DEPS=1 CONFIG_AUTOREMOVE= package/feeds/luci/luci-app-updns/compile
 fi

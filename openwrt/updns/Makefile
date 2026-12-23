@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=updns
 PKG_VERSION:=1.26.12
-PKG_RELEASE:=28
+PKG_RELEASE:=29
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=file://$(TOPDIR)/dl
@@ -32,7 +32,7 @@ define Package/updns
   SUBMENU:=DNS
   TITLE:=updns upstream DNS server
   URL:=https://github.com/garinasset/updns
-  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +nftables +uci
+  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +nftables-json +uci
 endef
 
 # 描述 - 软件包

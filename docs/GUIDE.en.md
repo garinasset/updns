@@ -391,7 +391,7 @@ A rule with **Do not match (fallback rule)** (`domain_match='0'`) becomes the fa
 | Packaged backend UCI              | [`updns`](../openwrt/updns/root/etc/config/updns)                                                                               |
 | Package metadata and dependencies | [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile), [`openwrt/updns/Makefile`](../openwrt/updns/Makefile) |
 
-The page reads and saves UCI. Imported local upstreams appear as generated `local-resolv-N` entries. Global ordering determines the candidate sequence when neither an ordinary rule nor fallback applies; explicit rule upstreams retain their own reference order, with actual queries following the selected strategy. Service status comes from rpcd `service.list`, and cached entries come from `/tmp/updns_cache_size`. The page obtains nftables sets from `nft list sets` and filters them by set type into IPv4 and IPv6 options. Domain-list files use rpcd file interfaces.
+The page reads and saves UCI. Imported local upstreams appear as generated `local-resolv-N` entries. Global ordering determines the candidate sequence when neither an ordinary rule nor fallback applies; explicit rule upstreams retain their own reference order, with actual queries following the selected strategy. Service status comes from rpcd `service.list`, and cached entries come from `/tmp/updns_cache_size`. The page uses `nft -j -t list sets` to obtain JSON set definitions without their members, then filters IPv4 and IPv6 options by set type. The backend reads and modifies sets through the `nftables-json` JSON interface. Domain-list files use rpcd file interfaces.
 
 When the service is enabled but not running, its status is “Applying” while configuration is being applied and “Unavailable” if the process remains stopped afterward.
 
@@ -430,8 +430,6 @@ The script synchronizes feeds, builds `updns` and `luci-app-updns`, and generate
 - Backend: `PKG_RELEASE` in [`openwrt/updns/Makefile`](../openwrt/updns/Makefile)
 - LuCI and translation: `PKG_VERSION` or `PKG_RELEASE` in [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile)
 
-The script prepares the toolchain packages and required host tools, then skips automatic compilation of other package dependencies. The APKs still declare runtime dependencies, which must be available from a package repository at installation.
-
 APKs are under the SDK's `bin/packages/x86_64/`, in `packages/` and `luci/`. Use the actual output filenames.
 
 ### Installing APKs (Local Builds)
@@ -463,7 +461,7 @@ The repository's `artifacts/` directory holds the latest successfully built and 
 - **Service not running:** Check `general.enabled` in `/etc/config/updns`, inspect `logread -e updns`, and ensure the listening port is free.
 - **Upstream query failure:** Check address, protocol and connectivity; set `log_level='debug'` for details.
 - **Cache not working:** Check `cache_enabled=1`. `nxdomain`/`zeroip` rules answer directly without upstream queries, cache reads/writes, or prefetch. Upstream NXDOMAIN is stored only when eligible for negative caching.
-- **nftables updates failing:** Ensure `nftables` is installed, target sets exist, and set types match the address family.
+- **nftables updates failing:** Ensure `nftables-json` is installed, target sets exist, and set types match the address family.
 - **LuCI cannot read data:** Check required UCI/file/command permissions in rpcd ACLs, then reload rpcd/LuCI.
 
 procd collects regular updns logs for `logread`. Per-query DNS logs also require `log_query`.

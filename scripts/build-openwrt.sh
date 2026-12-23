@@ -64,8 +64,7 @@ CONFIG_LUCI_LANG_zh_Hans=y
 EOF
 make defconfig
 # Keep any remaining build trees between package targets.
-make NO_DEPS= CONFIG_AUTOREMOVE= package/toolchain/compile package/feeds/packages/golang/host/compile package/feeds/base/lua/host/compile package/feeds/luci/luci-base/host/compile
-make NO_DEPS=1 CONFIG_AUTOREMOVE= package/updns/compile package/feeds/luci/luci-app-updns/compile
+make CONFIG_AUTOREMOVE= package/updns/compile package/feeds/luci/luci-app-updns/compile
 
 echo
 echo "Built packages:"

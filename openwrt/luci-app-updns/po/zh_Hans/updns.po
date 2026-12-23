@@ -389,6 +389,12 @@ msgstr "同时将所选上游 DNS 服务器的 IPv4 和 IPv6 地址加入对应�
 msgid "Could not list system nftables sets: %s"
 msgstr "无法列出系统 nftables 集合：%s"
 
+msgid "Invalid nftables JSON output."
+msgstr "nftables JSON 输出无效。"
+
+msgid "nft exited with status %s"
+msgstr "nft 退出状态为 %s"
+
 msgid "Rule Match Conditions"
 msgstr "匹配"
 
