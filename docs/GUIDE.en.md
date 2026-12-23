@@ -36,16 +36,17 @@ The packaged configuration includes five upstreams: Tencent-UDP, Google-DoH, Clo
 
 ### OpenWrt Firmware Upgrades
 
-When keeping configuration during a firmware upgrade, updns supports preserving:
+When keeping configuration during a firmware upgrade, updns will preserve the following files:
 
 - `/etc/config/updns`: the modified main configuration.
-- `/etc/updns/`: domain lists, integration state, and other files.
+- `/etc/updns/`: domain lists and other files.
+- `/etc/apk/keys/updns.pem`: the installed repository signing public key.
 
-Use `sysupgrade -l` to check the actual backup list.
+Install an updns version containing the keep declaration before upgrading, and use `sysupgrade -l` to check the backup list. Removing updns may remove its keep declaration; a missing public key must be downloaded and verified again.
 
-### Settings and Operation
+### Settings and Port
 
-The LuCI **Settings and Operation** tab configures the operating mode and related settings.
+The LuCI **Settings and Port** tab configures the listening port and related settings.
 
 #### 1. Enable
 
@@ -70,32 +71,32 @@ The **Enable** switch starts or stops updns and corresponds to `general.enabled`
   - `start` starts the process only when `general.enabled=1`; it does not start another instance if one is already running.
   - `restart` performs `stop` (stopping the process and clearing nftables sets), then `start`. The restarted process builds a new cache.
   - `reload` applies the configuration according to `general.enabled`:
-    - `1`: Apply the mode based on the port, coordinate dnsmasq, start updns, and enable boot autostart.
-    - `0`: Stop updns, safely clean up recorded integration entries, and disable boot autostart.
+    - `1`: Start updns and enable boot autostart.
+    - `0`: Stop updns and disable boot autostart.
   - `stop` stops the process without changing `general.enabled` or boot autostart. The in-process cache disappears on exit, and the OS reclaims process memory. The sets referenced by the current configuration are then cleared.
   - Saving and applying in LuCI triggers `reload`.
-    - The service and ucitrack use the same configuration reload command, allowing procd to coalesce triggers for a single change instead of restarting twice. ucitrack also applies enable changes while the service is stopped.
+    - With LuCI installed, the service and ucitrack use the same configuration reload command, allowing procd to coalesce triggers for a single change instead of restarting twice. ucitrack also applies enable changes while the service is stopped. Without LuCI, run `reload` manually to apply configuration.
 
-#### 2. Operation Mode and Port
+#### 2. Port
 
-### Operation Mode
+updns listens on UDP and TCP port `153` by default; valid ports are `1` through `65535`. Configure dnsmasq and DHCP separately; updns does not modify these settings. If the port is occupied, the service may fail to start; check `logread -e updns` for errors.
 
-When enabled and applied:
+**updns serving clients directly**
 
-- **Local DNS Server**: updns listens on 53; dnsmasq's `port` is set to `0`, and DHCPv4 option 6 announces the router IPv4 address on applicable networks. Configure IPv6 RA/DHCPv6 DNS announcements separately.
-- **dnsmasq Upstream**: updns listens on 153; dnsmasq uses its default port 53 and resolves requests using `127.0.0.1#153` and other configured upstreams.
-- **Custom Port**: updns cleans up recorded entries that can still be identified safely. A dnsmasq `port` other than the default 53 is removed and dnsmasq is restarted.
+1. Set the updns port to `53` and dnsmasq's `port` to `0` to avoid a conflict. dnsmasq can still provide DHCP service.
+2. Set DHCPv4 option 6 for each applicable network to advertise the updns address to clients. For example, if the router's IPv4 address on that network is `192.168.1.1`, add `list dhcp_option '6,192.168.1.1'` to its DHCP section in `/etc/config/dhcp`. Check and adjust any existing option 6 rather than duplicating it.
 
-updns records only upstream and option 6 entries it added; identical user-provided entries remain under user management. Disabling or switching modes cleans safely identifiable recorded entries and skips entries that were changed or cannot be identified safely. Disabling leaves dnsmasq on its current port. Direct `stop` is temporary and preserves managed configuration. An upgrade first cleans recorded entries and reapplies the current mode if enabled.
+When dnsmasq's DNS port is `53`, it normally advertises its own address as the default option 6. With `port` set to `0`, it no longer supplies this default, but an explicitly configured option 6 can still be sent. Actual advertisements also depend on client requests and DHCP configuration. Configure IPv6 RA/DHCPv6 DNS announcements separately.
 
-Automatic integration requires one identifiable dnsmasq instance. Local mode additionally requires named DHCP sections on static interfaces with one unambiguous IPv4 address. With multiple dnsmasq instances, DHCP relay, or pending DHCP changes that conflict with integration or its dependencies, updns applies only its own configuration. Unrelated pending changes are preserved and integration proceeds. Port conflicts, conflicting option 6 settings, and unsupported configuration are reported in `logread -e updns`. LuCI uses its native save-and-apply flow; check the background service status after applying configuration. DNS may be briefly interrupted during changes.
+**updns as a dnsmasq upstream**
 
-When applying the service fails, updns attempts to restore its dnsmasq/DHCP changes and boot enablement, while the applied updns configuration remains in place. After an interruption or power loss, check configuration and service status and restore them manually if necessary.
+Use port `153` for updns and port `53` for dnsmasq. For example, add `list server '127.0.0.1#153'` to the dnsmasq section of `/etc/config/dhcp` to forward queries to updns. dnsmasq uses `#153` to specify the upstream port. Other upstreams or local answers may still handle some queries.
 
-When using **dnsmasq Upstream** mode, we recommend configuring the following dnsmasq options yourself as needed:
+You can also configure the following dnsmasq options as needed:
 
 - Set `cachesize='0'` to disable the dnsmasq cache and avoid duplicate caching with updns.
 - Set `noresolv='1'` to prevent dnsmasq from using resolver-file upstreams, reducing queries that bypass updns. Other upstreams, domain-specific rules, or local answers may still handle requests without updns.
+- Do not use dnsmasq itself (such as `127.0.0.1:53`) as an updns upstream, including through the local resolver file; this can cause a dnsmasq → updns → dnsmasq forwarding loop.
 - To record full client IPv4 or IPv6 addresses in updns logs, consider setting `addsubnet='32,128'` according to your privacy needs. This setting supplies information for updns logging; it does not mean updns forwards client ECS upstream. Sending ECS upstream depends on whether the user configures custom ECS in the rule.
 
 #### 3. Use Local Resolv File
@@ -308,6 +309,8 @@ The cache uses a hash table and three indexed min-heaps: LFU eviction priority, 
 
 The repository provides automated publication through GitHub Actions and GitHub Pages. The SDK version is set by `OPENWRT_RELEASE` in the [workflow](../.github/workflows/openwrt-repository.yml); packages are published under the corresponding release series, with the backend built separately for Go-compatible package architectures defined by OpenWrt. The architecture-independent LuCI and Chinese translation packages are built once with the x86_64 SDK, copied unchanged into every supported architecture's feed, and checked for `noarch` metadata. Publication requires all requested builds to succeed; actual architecture availability depends on the workflow results. Other OpenWrt release series require validation and workflow changes and must not be considered supported yet. Sharing a feed within a series still requires dependency and ABI compatibility checks across patch releases. A successful build does not imply testing on a device.
 
+Each architecture's feed also contains an OpenWrt-format `index.json` for upgrade clients that support third-party feeds; page-only updates regenerate it from the verified signed manifest. The index does not replace APK signatures, and online builds also depend on the server allowing the feed.
+
 For maintainers setting up the repository:
 
 1. Add the private key contents as the repository Actions secret `APK_SIGNING_KEY`. Changing the key requires users to reestablish trust; the workflow rejects direct replacement of an existing signing key.
@@ -357,14 +360,14 @@ See [`openwrt/updns/root/etc/config/updns`](../openwrt/updns/root/etc/config/upd
 
 ## LuCI Product and Frontend Reference
 
-The entry is **Services → Turnout DNS**, at `/admin/services/updns`. The page has Running Status, Settings and Operation, Upstream DNS, Domain Lists, Cache, Logging, and Rules areas.
+The entry is **Services → Turnout DNS**, at `/admin/services/updns`. The page has Running Status, Settings and Port, Upstream DNS, Domain Lists, Cache, Logging, and Rules areas.
 
 ### Page and Configuration Model
 
 | Area              | UCI section / fields                                                                                                                              | Behavior                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Running Status    | Service status, configured port, and cache status file                                                                                             | Display service state, configured operation mode, and cached entries, with periodic refresh                                                          |
-| Settings and Operation | `updns.general`: `enabled`, `port`, `use_local_resolv`, `local_resolv_file`, `query_strategy`                                    | Service control, operation mode, local resolvers, and upstream strategy                                                                             |
+| Running Status    | Service status and cache status file                                                                                             | Display service state and cached entries, with periodic refresh                                                          |
+| Settings and Port | `updns.general`: `enabled`, `port`, `use_local_resolv`, `local_resolv_file`, `query_strategy`                                    | Service control, listening port, local resolvers, and upstream strategy                                                                             |
 | Upstream DNS      | `updns.upstream`: `name`, `address`, `protocol`, `timeout`                                                                              | Manage UDP/TCP/DoT/DoH upstreams; custom entries can be reordered, imported local entries stay at the top and cannot be edited, deleted, or dragged |
 | Domain Lists      | `updns.domainlist`: `name`, `file`, optional `url` and `update_interval`                                                                     | Manage local or URL lists referenced by rules                                                                                                     |
 | Cache             | `updns.general`: `cache_enabled`, `cache_size`, `cache_rr`, `cache_prefetch`                                                              | Cache enablement, capacity, query types, and active prefetch                                                                                        |
@@ -388,7 +391,7 @@ A rule with **Do not match (fallback rule)** (`domain_match='0'`) becomes the fa
 | Packaged backend UCI              | [`updns`](../openwrt/updns/root/etc/config/updns)                                                                               |
 | Package metadata and dependencies | [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile), [`openwrt/updns/Makefile`](../openwrt/updns/Makefile) |
 
-The page reads and saves UCI. Imported local upstreams appear as generated `local-resolv-N` entries. Global ordering determines the candidate sequence when neither an ordinary rule nor fallback applies; explicit rule upstreams retain their own reference order, with actual queries following the selected strategy. Service status comes from rpcd `service.list`, operation mode from the configured port even when the service is stopped, and cached entries from `/tmp/updns_cache_size`. The page obtains nftables sets from `nft list sets` and filters them by set type into IPv4 and IPv6 options. Domain-list files use rpcd file interfaces.
+The page reads and saves UCI. Imported local upstreams appear as generated `local-resolv-N` entries. Global ordering determines the candidate sequence when neither an ordinary rule nor fallback applies; explicit rule upstreams retain their own reference order, with actual queries following the selected strategy. Service status comes from rpcd `service.list`, and cached entries come from `/tmp/updns_cache_size`. The page obtains nftables sets from `nft list sets` and filters them by set type into IPv4 and IPv6 options. Domain-list files use rpcd file interfaces.
 
 When the service is enabled but not running, its status is “Applying” while configuration is being applied and “Unavailable” if the process remains stopped afterward.
 
@@ -426,6 +429,8 @@ The script synchronizes feeds, builds `updns` and `luci-app-updns`, and generate
 
 - Backend: `PKG_RELEASE` in [`openwrt/updns/Makefile`](../openwrt/updns/Makefile)
 - LuCI and translation: `PKG_VERSION` or `PKG_RELEASE` in [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile)
+
+The script prepares the required host tools, then skips automatic compilation of package dependencies. The APKs still declare runtime dependencies, which must be available from a package repository at installation.
 
 APKs are under the SDK's `bin/packages/x86_64/`, in `packages/` and `luci/`. Use the actual output filenames.
 

@@ -36,16 +36,17 @@
 
 ### OpenWrt 固件升级
 
-固件升级时选择保留配置，updns 支持保留：
+固件升级时选择保留配置，updns 将保留以下文件：
 
 - `/etc/config/updns`：已修改的主配置。
-- `/etc/updns/`：域名列表、集成状态等文件。
+- `/etc/updns/`：域名列表等文件。
+- `/etc/apk/keys/updns.pem`：已安装的软件源签名公钥。
 
-固件升级前可通过 sysupgrade -l 检查预计备份的文件清单。
+升级前须安装包含保留声明的 updns 版本，可通过 `sysupgrade -l` 检查预计备份的文件清单。卸载 updns 后，其保留声明可能不再生效；公钥缺失时须重新下载并核对。
 
-### 设置与运行
+### 设置与端口
 
-LuCI 界面中「设置与运行」选项卡用于配置运行模式及相关设置。
+LuCI 界面中「设置与端口」选项卡用于配置监听端口及相关设置。
 
 #### 1.「启用」
 
@@ -70,30 +71,32 @@ LuCI 界面的「启用」开关, 用来启动或停止 updns 服务, 对应配�
   - 执行 `start` 仅在 `general.enabled=1` 时启动服务进程；若进程已在运行，则不重复启动；
   - 执行 `restart` 等同于先 `stop`（停止进程并清理 nftables set）再 `start`；缓存随服务进程重启而重建。
   - 执行 `reload` 根据 `general.enabled` 应用配置：
-    - `1`：根据端口应用运行模式、协调 dnsmasq，启动 updns 并启用开机自启；
-    - `0`：停止 updns，安全清理记录的接管条目，并禁用开机自启；
+    - `1`：启动 updns 并启用开机自启；
+    - `0`：停止 updns 并禁用开机自启；
   - 执行 `stop` 会停止服务进程，但不修改 `general.enabled` 或开机自启状态；退出后进程内的缓存不再存在，其内存由操作系统回收。随后清理当前配置所引用的 nftables set；
   - LuCI 保存并应用配置会触发 `reload`。
-    - 服务自身与 ucitrack 使用同一个配置重载命令，由 procd 合并同一次配置变更的触发，避免重复重启；服务停止时仍可通过 ucitrack 应用启用配置。
+    - 安装 LuCI 时，服务自身与 ucitrack 使用同一个配置重载命令，由 procd 合并同一次配置变更的触发，避免重复重启；服务停止时仍可通过 ucitrack 应用启用配置。未安装 LuCI 时，可手动执行 `reload` 应用配置。
 
-#### 2.「运行模式」与「端口」
+#### 2.「端口」
 
-启用并应用配置时：
+updns 的 UDP 和 TCP 监听端口默认为 `153`，可设置为 `1` 至 `65535`。dnsmasq 和 DHCP 需自行配置，updns 不会修改这些设置。端口被占用时服务可能无法启动，可通过 `logread -e updns` 查看错误。
 
-- **本地 DNS 服务器**：updns 监听 53；dnsmasq 的 `port` 设为 `0`，并为适用的 DHCPv4 网络添加通告路由器 IPv4 地址的 Option 6。IPv6 RA/DHCPv6 的 DNS 通告需自行配置。
-- **dnsmasq 的上游**：updns 监听 153；dnsmasq 使用默认端口 53，以上游 `127.0.0.1#153` 和其他已配置的上游解析请求。
-- **自定义端口**：清理 updns 记录且仍可安全识别的条目；如果 dnsmasq 的 `port` 不是默认的 53，则删除该选项并重启 dnsmasq。
+**updns 直接为客户端提供 DNS**
 
-updns 只记录自己新增的上游和 Option 6，用户已有的相同条目由用户管理。停用或切换模式时清理可安全识别的记录条目，已被修改或无法安全识别的条目会跳过；停用时 dnsmasq 保持当前端口。直接执行 `stop` 为临时停止，保留接管配置。升级时先清理记录的条目，已启用时再按当前模式应用。
+1. 将 updns 端口设为 `53`，并将 dnsmasq 的 `port` 设为 `0`，避免端口冲突。dnsmasq 仍可提供 DHCP 服务。
+2. 在相应网络的 DHCPv4 配置段中设置 Option 6，向客户端通告 updns 的地址。例如路由器在该网络的 IPv4 地址为 `192.168.1.1` 时，可在 `/etc/config/dhcp` 中添加 `list dhcp_option '6,192.168.1.1'`。已有 Option 6 时请先检查并按需调整，避免重复。
 
-自动管理要求可识别的单个 dnsmasq 实例；本地模式还要求 DHCP 段具名、接口为可确定唯一 IPv4 的静态网络。多个 dnsmasq 实例、DHCP relay 或 DHCP 暂存与本次接管或其依赖项冲突时，只应用 updns 自身配置；无关的暂存保留，接管继续进行。端口冲突、冲突的 Option 6 或无法识别的配置会报错，可通过 `logread -e updns` 查看。LuCI 使用原生的保存并应用流程；配置应用后请检查后台服务状态。操作期间 DNS 可能短暂中断。
+dnsmasq 的 DNS 端口为 `53` 时，通常会通过 Option 6 默认通告本机地址；设为 `0` 后不再自动提供该默认项，但手动配置的 Option 6 仍可生效。实际通告还受客户端请求和 DHCP 配置影响。IPv6 RA/DHCPv6 的 DNS 通告需另行配置。
 
-服务应用失败时会尝试恢复本次 dnsmasq/DHCP 修改及 updns 开机启用状态，updns 配置保持应用后的值。异常中断或断电后请检查配置和服务状态，必要时手动恢复。
+**updns 作为 dnsmasq 上游**
 
-选择 **dnsmasq 的上游** 模式时，建议根据需要自行配置以下 dnsmasq 选项：
+updns 使用端口 `153`，dnsmasq 使用端口 `53`。例如，在 `/etc/config/dhcp` 的 dnsmasq 配置段中添加 `list server '127.0.0.1#153'`，将查询转发到 updns；`#153` 是 dnsmasq 指定上游端口的写法。其他上游或本地应答仍可能处理部分查询。
+
+还可根据需要配置以下 dnsmasq 选项：
 
 - 建议设置 `cachesize='0'` 禁用 dnsmasq 缓存，避免与 updns 缓存重复。
 - 建议设置 `noresolv='1'`，避免 dnsmasq 使用解析文件中的上游，减少查询绕过 updns 的情况。但其他上游、域名专用规则或本地应答仍可能使请求不经过 updns。
+- 不要将 dnsmasq 本身（如 `127.0.0.1:53`）作为 updns 的上游，包括通过本地解析文件导入，否则可能造成 dnsmasq → updns → dnsmasq 循环转发。
 - 如需在 updns 日志中记录完整客户端 IPv4 或 IPv6 地址，建议按隐私需求设置 `addsubnet='32,128'`。此设置仅用于向 updns 提供日志信息，并不代表 updns 会向上游转发客户端 ECS；向上游发送 ECS 取决于用户是否在规则中自定义 ECS。
 
 #### 3.「使用本地解析文件」
@@ -310,6 +313,8 @@ updns 直接读取 `/etc/hosts`、`/tmp/hosts/` 下的 hosts 文件和 DHCP 租�
 
 仓库提供 GitHub Actions 和 GitHub Pages 自动发布流程。SDK 版本以[工作流](../.github/workflows/openwrt-repository.yml)中的 `OPENWRT_RELEASE` 为准；软件源按该版本的发行系列分目录发布，为 OpenWrt 目标定义中 Go 支持的包架构分别构建后端。LuCI 和中文翻译是架构无关包，仅使用 x86_64 SDK 构建一次，再将相同文件复制到每个受支持架构的软件源目录，并校验其 `noarch` 元数据。所需构建均成功后才发布；实际可用架构以工作流结果为准，其他 OpenWrt 发行系列须先验证并调整流程，不能视为已支持。同系列共用软件源仍须验证补丁版本间的依赖和 ABI 兼容性；构建成功不等同于真实设备测试。
 
+各架构的软件源目录还生成 OpenWrt 格式的 `index.json`，供支持第三方源的在线升级客户端发现软件包；纯页面更新时根据已验证的签名清单重建。索引不替代 APK 签名；在线构建还取决于 OpenWrt 服务器是否允许该源。
+
 维护者首次使用时：
 
 1. 私钥文件内容添加为仓库 Actions secret，名称为 `APK_SIGNING_KEY`。更换密钥需要用户重新建立信任；流程会拒绝直接替换已有签名密钥。
@@ -359,14 +364,14 @@ config rule 'example_rule'
 
 ## LuCI 产品与前端参考
 
-页面入口为 **服务 → 道岔 DNS**，路由为 `/admin/services/updns`。当前页面分为运行状态、设置与运行、上游 DNS、域名列表、缓存、日志和规则等区域。
+页面入口为 **服务 → 道岔 DNS**，路由为 `/admin/services/updns`。当前页面分为运行状态、设置与端口、上游 DNS、域名列表、缓存、日志和规则等区域。
 
 ### 页面与配置模型
 
 | 页面区域   | UCI section / 字段                                                                                                                                | 产品行为                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| 运行状态   | 服务状态、配置端口、缓存状态文件                                                                                                                  | 展示服务状态、配置的运行模式和已缓存条目，并定期刷新                                                          |
-| 设置与运行 | `updns.general`：`enabled`、`port`、`use_local_resolv`、`local_resolv_file`、`query_strategy`                                         | 启停服务、运行模式、本地 resolver 和上游 DNS 选择策略                                                         |
+| 运行状态   | 服务状态、缓存状态文件                                                                                                                  | 展示服务状态和已缓存条目，并定期刷新                                                          |
+| 设置与端口 | `updns.general`：`enabled`、`port`、`use_local_resolv`、`local_resolv_file`、`query_strategy`                                         | 启停服务、监听端口、本地 resolver 和上游 DNS 选择策略                                                         |
 | 上游 DNS   | `updns.upstream`：`name`、`address`、`protocol`、`timeout`                                                                              | 管理 UDP/TCP/DoT/DoH 上游；可拖动调整自定义上游顺序，本地 resolver 自动生成项固定在顶部且不可编辑、删除或拖动 |
 | 域名列表   | `updns.domainlist`：`name`、`file`，可选 `url`、`update_interval`                                                                          | 管理本地或 URL 列表，供规则引用                                                                               |
 | 缓存       | `updns.general`：`cache_enabled`、`cache_size`、`cache_rr`、`cache_prefetch`                                                              | 控制缓存、容量、查询类型和主动预取                                                                            |
@@ -390,7 +395,7 @@ config rule 'example_rule'
 | 后端默认 UCI 配置        | [`updns`](../openwrt/updns/root/etc/config/updns)                                                                               |
 | 包元数据和依赖           | [`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile)、[`openwrt/updns/Makefile`](../openwrt/updns/Makefile) |
 
-页面从 UCI 读取和保存配置；本地 resolver 项会显示为自动生成的 `local-resolv-N` 上游。全局上游顺序用于无普通规则及兜底规则命中时的候选组顺序；规则显式选择的上游仍按规则自身列表排序，实际查询遵循所选策略。服务状态来自 rpcd `service.list`，运行模式由配置端口识别，服务停止时仍显示配置的模式；已缓存条目来自 `/tmp/updns_cache_size`。nftables 集合由页面调用 `nft list sets` 获取，并根据集合类型分别筛选 IPv4 与 IPv6 集合。域名列表通过 rpcd 文件接口读写。
+页面从 UCI 读取和保存配置；本地 resolver 项会显示为自动生成的 `local-resolv-N` 上游。全局上游顺序用于无普通规则及兜底规则命中时的候选组顺序；规则显式选择的上游仍按规则自身列表排序，实际查询遵循所选策略。服务状态来自 rpcd `service.list`；已缓存条目来自 `/tmp/updns_cache_size`。nftables 集合由页面调用 `nft list sets` 获取，并根据集合类型分别筛选 IPv4 与 IPv6 集合。域名列表通过 rpcd 文件接口读写。
 
 服务启用且进程暂未运行时，配置正在应用显示“应用中”；应用结束后进程仍未运行则显示“不可用”。
 
@@ -426,6 +431,8 @@ make lint
 
 - 后端：[`openwrt/updns/Makefile`](../openwrt/updns/Makefile) 中的 `PKG_RELEASE`
 - LuCI 与翻译：[`openwrt/luci-app-updns/Makefile`](../openwrt/luci-app-updns/Makefile) 中的 `PKG_VERSION` 或 `PKG_RELEASE`
+
+脚本先准备构建所需的宿主工具，再跳过软件包依赖的自动编译；APK 仍声明运行时依赖，安装时需要可用的软件源提供这些依赖。
 
 生成的 APK 位于 SDK 的 `bin/packages/x86_64/` 下，分别在 `packages/` 和 `luci/` 子目录中。具体文件名以 SDK 输出为准。
 

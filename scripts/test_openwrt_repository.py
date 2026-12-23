@@ -162,6 +162,11 @@ class RepositoryTests(unittest.TestCase):
         for arch in self.architectures:
             directory = site / "openwrt/25.12" / arch
             self.assertTrue((directory / "packages.adb").is_file())
+            self.assertEqual(json.loads((directory / "index.json").read_text()), {
+                "version": 2,
+                "architecture": arch,
+                "packages": {name: self.current[group] for name, group in repository.PACKAGES.items()},
+            })
             for name, group in repository.PACKAGES.items():
                 filename = f"{name}-{self.current[group]}.apk"
                 package = directory / filename
@@ -189,6 +194,8 @@ class RepositoryTests(unittest.TestCase):
             directory = site / "openwrt/25.12" / arch
             self.assertFalse((directory / "updns-1.0.0-r61.apk").exists())
             self.assertTrue((directory / "updns-1.0.0-r62.apk").exists())
+            self.assertEqual(json.loads((directory / "index.json").read_text())["packages"]["updns"],
+                             "1.0.0-r62")
             filename = "luci-app-updns-1.0.41-r1.apk"
             self.assertEqual(
                 (directory / filename).read_bytes(),
@@ -385,6 +392,25 @@ class RepositoryTests(unittest.TestCase):
                     self.assertEqual(original.read_bytes(), (site / original.relative_to(first)).read_bytes())
             self.assertTrue((site / "openwrt" / release / "index.html").is_file())
 
+    def test_pages_update_generates_missing_indexes_from_signed_manifest(self):
+        self.seed_site(self.publish())
+        manifest = self.web["25.12/manifest.json"]
+        signature = self.web["25.12/manifest.json.sig"]
+        for arch in self.architectures:
+            del self.web[f"25.12/{arch}/index.json"]
+        site = self.root / "legacy-indexes"
+        with patch.dict(os.environ, {"OUTPUT_DIR": str(site)}):
+            repository.update_pages()
+        self.assertEqual((site / "openwrt/25.12/manifest.json").read_bytes(), manifest)
+        self.assertEqual((site / "openwrt/25.12/manifest.json.sig").read_bytes(), signature)
+        for arch in self.architectures:
+            index = json.loads((site / "openwrt/25.12" / arch / "index.json").read_text())
+            self.assertEqual(index, {
+                "version": 2,
+                "architecture": arch,
+                "packages": {name: self.current[group] for name, group in repository.PACKAGES.items()},
+            })
+
     def test_pages_update_rejects_tampered_files(self):
         self.seed_site(self.publish())
         for path, message in (
@@ -535,7 +561,10 @@ class RepositoryTests(unittest.TestCase):
     def test_page_digest_tracks_template_and_generator(self):
         baseline = repository.pages_digest()
         original_read = Path.read_bytes
-        for changed in (repository.PAGE_TEMPLATE, Path(repository.__file__)):
+        module_file = repository.__file__
+        if module_file is None:
+            raise RuntimeError("Repository module has no file path")
+        for changed in (repository.PAGE_TEMPLATE, Path(module_file)):
             with self.subTest(changed=changed):
                 def read_bytes(path):
                     data = original_read(path)

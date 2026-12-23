@@ -132,11 +132,13 @@ def prepare():
         if sdk_changed or backend_changed or arch not in old_architectures
     ]
     build_luci = sdk_changed or luci_changed
-    build_source = backend_changed or not old.get("source")
+    build_source = old is None or backend_changed or not old.get("source")
     reuse_backend_source = bool(backend_architectures and old and not backend_changed)
-    if reuse_backend_source and not old.get("source"):
-        raise ValueError("Published backend source is missing; increase the backend version")
-    source_sha = old["source"]["sha256"] if reuse_backend_source else ""
+    source_sha = ""
+    if old and reuse_backend_source:
+        if not old.get("source"):
+            raise ValueError("Published backend source is missing; increase the backend version")
+        source_sha = old["source"]["sha256"]
     if source_sha and not re.fullmatch(r"[a-f0-9]{64}", source_sha):
         raise ValueError("Invalid published backend source checksum")
     build = bool(backend_architectures or build_luci or build_source)
@@ -172,6 +174,11 @@ def release_registry(data: bytes) -> list[str]:
     return releases
 
 
+def write_package_index(directory: Path, arch: str, packages: dict[str, str]) -> None:
+    index = {"version": 2, "architecture": arch, "packages": packages}
+    (directory / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+
+
 def restore_release(output: Path, release: str, public_key: bytes) -> dict:
     data = fetch(f"{release}/manifest.json")
     signature = fetch(f"{release}/manifest.json.sig")
@@ -201,6 +208,7 @@ def restore_release(output: Path, release: str, public_key: bytes) -> dict:
         else:
             print(f"Warning: legacy manifest has no index checksum: {release}/{arch}", file=sys.stderr)
         (directory / "packages.adb").write_bytes(index)
+        package_versions = {}
         for name, group in PACKAGES.items():
             entry = entries[name]
             filename = entry["filename"]
@@ -210,6 +218,8 @@ def restore_release(output: Path, release: str, public_key: bytes) -> dict:
             if hashlib.sha256(package).hexdigest() != entry["sha256"]:
                 raise ValueError(f"Published package checksum mismatch: {filename}")
             (directory / filename).write_bytes(package)
+            package_versions[name] = retained["versions"][group]
+        write_package_index(directory, arch, package_versions)
     source = retained.get("source")
     if source is not None:
         filename = source.get("filename") if isinstance(source, dict) else None
@@ -353,15 +363,16 @@ def publish():
         directory = output / RELEASE / arch
         directory.mkdir(parents=True)
         manifest["packages"][arch] = {}
+        package_versions = {}
         for name, group in PACKAGES.items():
             filename = f"{name}-{current[group]}.apk"
             destination = directory / filename
-            reusable = (
+            if (
                 old
                 and old.get("sdk_release") == SDK_RELEASE
                 and old["versions"][group] == current[group]
-            )
-            if reusable and (arch in old["packages"] or group == "luci"):
+                and (arch in old["packages"] or group == "luci")
+            ):
                 old_arch = arch if arch in old["packages"] else sorted(old["packages"])[0]
                 entry = old["packages"][old_arch][name]
                 if entry["filename"] != filename:
@@ -384,6 +395,7 @@ def publish():
                 name, current[group], expected_arch
             ):
                 raise ValueError(f"Incorrect package metadata: {filename}")
+            package_versions[name] = metadata["version"]
             manifest["packages"][arch][name] = {
                 "filename": filename,
                 "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
@@ -396,6 +408,7 @@ def publish():
             check=True,
         )
         manifest["indexes"][arch] = hashlib.sha256((directory / "packages.adb").read_bytes()).hexdigest()
+        write_package_index(directory, arch, package_versions)
     manifest_data = (json.dumps(manifest, indent=2) + "\n").encode()
     (output / RELEASE / "manifest.json").write_bytes(manifest_data)
     (output / RELEASE / "manifest.json.sig").write_bytes(sign(manifest_data, key))

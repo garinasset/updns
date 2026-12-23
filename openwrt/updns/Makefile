@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=updns
 PKG_VERSION:=1.26.12
-PKG_RELEASE:=27
+PKG_RELEASE:=28
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=file://$(TOPDIR)/dl
@@ -32,7 +32,7 @@ define Package/updns
   SUBMENU:=DNS
   TITLE:=updns upstream DNS server
   URL:=https://github.com/garinasset/updns
-  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +nftables +rpcd +ubus +uci
+  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +nftables +uci
 endef
 
 # 描述 - 软件包
@@ -52,8 +52,10 @@ define Package/updns/postinst
 if [ -n "$${IPKG_INSTROOT}" ]; then
 	/bin/sh "$${IPKG_INSTROOT}/etc/rc.common" "$${IPKG_INSTROOT}/etc/init.d/updns" disable || exit 1
 else
-	/etc/init.d/ucitrack restart || exit 1
-	/usr/bin/updns -c /etc/config/updns -action integration-upgrade || exit 1
+	if [ -e /etc/init.d/ucitrack ]; then
+		/etc/init.d/ucitrack restart || exit 1
+	fi
+	/etc/init.d/updns reload || exit 1
 fi
 exit 0
 endef
