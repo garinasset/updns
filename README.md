@@ -6,6 +6,30 @@
 
 在你的`OpenWrt`网络，`updns`既可以被作为独立的本地 DNS 服务器，也可以被作为`dnsmasq`的上游。
 
+## 🧩 技术栈
+
+| 技术                                                                                                                                                                  | 作用                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](https://go.dev/)                                                                               | 后端开发语言，编译为单个可执行文件，实现 DNS 服务、规则匹配与缓存                 |
+| [![miekg/dns](https://img.shields.io/badge/miekg%2Fdns-00ADD8?logo=go&logoColor=white)](https://github.com/miekg/dns)                                                  | Go DNS 库，负责 DNS 报文解析、UDP/TCP 服务与上游查询                              |
+| [![DoT](<https://img.shields.io/badge/DoT-DNS%20over%20TLS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc7858)                                                    | 加密的上游 DNS 传输协议，经 TLS 查询上游                                          |
+| [![DoH](<https://img.shields.io/badge/DoH-DNS%20over%20HTTPS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc8484)                                                  | 基于 HTTPS 的上游 DNS 传输协议                                                    |
+| [![OpenWrt](https://img.shields.io/badge/OpenWrt-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/)                                                           | 目标运行平台，提供路由器系统、软件包与服务管理                                    |
+| [![APK](<https://img.shields.io/badge/APK-OpenWrt%20Packages-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/additional-software/apk)       | OpenWrt 25.12 起使用的软件包格式，用于分发后端、LuCI 与中文翻译                   |
+| [![OpenWrt SDK](<https://img.shields.io/badge/OpenWrt%20SDK-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/toolchain/using_the_sdk)   | 交叉编译与打包工具链，在 Linux x86_64 上构建 APK                                  |
+| [![UCI](<https://img.shields.io/badge/UCI-OpenWrt%20Config-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/uci)                 | OpenWrt 统一配置接口，保存端口、上游、域名列表与规则                              |
+| [![dnsmasq](<https://img.shields.io/badge/dnsmasq-DNS%20Forwarder-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/dhcp)         | 可选的 DNS 转发集成：dnsmasq 可将查询转发到 updns                                 |
+| [![procd](<https://img.shields.io/badge/procd-init%20%26%20process-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/procd-init-scripts) | OpenWrt 进程管理，负责服务启停、常驻与日志收集                                    |
+| [![nftables](https://img.shields.io/badge/nftables-Netfilter-0F4C81)](https://netfilter.org/projects/nftables/)                                                        | 可选的 Linux 防火墙集成；按规则配置将适用的解析地址写入 nft set，供路由或过滤使用 |
+| [![LuCI](<https://img.shields.io/badge/LuCI-Web%20UI-00B5E2?logo=openwrt&logoColor=white>)](https://github.com/openwrt/luci)                                           | OpenWrt Web 管理界面框架，提供 updns 配置页面与中文翻译                           |
+| [![rpcd / ubus](<https://img.shields.io/badge/rpcd%20%2F%20ubus-OpenWrt%20RPC-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/techref/ubus)            | LuCI 与 OpenWrt 的 RPC 接口，用于读取运行状态及所需文件                           |
+| [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)                     | LuCI 视图逻辑，实现规则编辑、动态选择与运行状态展示                               |
+| [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | 国际化翻译格式，维护简体中文界面文本                                              |
+| [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | 代码托管与版本管理                                                                |
+| [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD 自动化，将代码变更自动部署到生产服务器                                      |
+| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0                                         |
+
+
 ## 🚀 工作流程
 
 `updns`根据 **域名匹配规则** 处理 DNS 请求，优先执行 **拦截规则**，其次查询`Hosts`、`DHCP`本地数据及有效缓存，最后根据需要决定是否转发至 **上游 DNS**。解析结果可按需联动`nftset`，更新对应的 `nftables` 集合。
@@ -158,34 +182,11 @@ apk update
 apk add updns luci-app-updns luci-i18n-updns-zh-cn
 ```
 
-不要使用 `--allow-untrusted` 安装软件源中的软件包，以确保软件包来源可信。升级固件或更换设备架构后，应重新检查软件源地址及软件包兼容性。
+不要使用 `--allow-untrusted` 安装软件源中的软件包，以确保软件包来源可信。
 
 ## 📖 详细文档
 
 完整的功能说明、编译安装、配置、CLI 与开发指南见 [docs/GUIDE.md](./docs/GUIDE.md)。
-
-## 🧩 技术栈
-
-| 技术                                                                                                                                                                  | 作用                                                                              |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](https://go.dev/)                                                                               | 后端开发语言，编译为单个可执行文件，实现 DNS 服务、规则匹配与缓存                 |
-| [![miekg/dns](https://img.shields.io/badge/miekg%2Fdns-00ADD8?logo=go&logoColor=white)](https://github.com/miekg/dns)                                                  | Go DNS 库，负责 DNS 报文解析、UDP/TCP 服务与上游查询                              |
-| [![DoT](<https://img.shields.io/badge/DoT-DNS%20over%20TLS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc7858)                                                    | 加密的上游 DNS 传输协议，经 TLS 查询上游                                          |
-| [![DoH](<https://img.shields.io/badge/DoH-DNS%20over%20HTTPS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc8484)                                                  | 基于 HTTPS 的上游 DNS 传输协议                                                    |
-| [![OpenWrt](https://img.shields.io/badge/OpenWrt-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/)                                                           | 目标运行平台，提供路由器系统、软件包与服务管理                                    |
-| [![APK](<https://img.shields.io/badge/APK-OpenWrt%20Packages-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/additional-software/apk)       | OpenWrt 25.12 起使用的软件包格式，用于分发后端、LuCI 与中文翻译                   |
-| [![OpenWrt SDK](<https://img.shields.io/badge/OpenWrt%20SDK-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/toolchain/using_the_sdk)   | 交叉编译与打包工具链，在 Linux x86_64 上构建 APK                                  |
-| [![UCI](<https://img.shields.io/badge/UCI-OpenWrt%20Config-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/uci)                 | OpenWrt 统一配置接口，保存端口、上游、域名列表与规则                              |
-| [![dnsmasq](<https://img.shields.io/badge/dnsmasq-DNS%20Forwarder-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/dhcp)         | 可选的 DNS 转发集成：dnsmasq 可将查询转发到 updns                                 |
-| [![procd](<https://img.shields.io/badge/procd-init%20%26%20process-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/procd-init-scripts) | OpenWrt 进程管理，负责服务启停、常驻与日志收集                                    |
-| [![nftables](https://img.shields.io/badge/nftables-Netfilter-0F4C81)](https://netfilter.org/projects/nftables/)                                                        | 可选的 Linux 防火墙集成；按规则配置将适用的解析地址写入 nft set，供路由或过滤使用 |
-| [![LuCI](<https://img.shields.io/badge/LuCI-Web%20UI-00B5E2?logo=openwrt&logoColor=white>)](https://github.com/openwrt/luci)                                           | OpenWrt Web 管理界面框架，提供 updns 配置页面与中文翻译                           |
-| [![rpcd / ubus](<https://img.shields.io/badge/rpcd%20%2F%20ubus-OpenWrt%20RPC-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/techref/ubus)            | LuCI 与 OpenWrt 的 RPC 接口，用于读取运行状态及所需文件                           |
-| [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)                     | LuCI 视图逻辑，实现规则编辑、动态选择与运行状态展示                               |
-| [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | 国际化翻译格式，维护简体中文界面文本                                              |
-| [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | 代码托管与版本管理                                                                |
-| [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD 自动化，将代码变更自动部署到生产服务器                                      |
-| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0                                         |
 
 ## 📚 官方文档
 
