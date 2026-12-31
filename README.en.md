@@ -12,7 +12,7 @@ On an `OpenWrt` network, `updns` can run as a standalone local DNS server or as 
 
 **Resolution fallback**: If no rule matches and no fallback rule is configured, `updns` uses the entire **upstream DNS list** for resolution.
 
-## 💻 DNS Auditing
+## 💻 Auditing
 
 ### A/AAAA Record Example
 
