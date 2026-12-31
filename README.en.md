@@ -6,51 +6,9 @@ Turnout DNS (application name: `updns`) is a local DNS server for `OpenWrt`. Unl
 
 On an `OpenWrt` network, `updns` can run as a standalone local DNS server or as an upstream DNS server for `dnsmasq`.
 
-## 🧩 Tech Stack
-
-| Technology                                                                                                                                                            | Purpose                                                                                                           |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](https://go.dev/)                                                                               | Backend language that compiles to a single executable implementing DNS services, rule matching, and caching     |
-| [![miekg/dns](https://img.shields.io/badge/miekg%2Fdns-00ADD8?logo=go&logoColor=white)](https://github.com/miekg/dns)                                                  | Go DNS library for DNS message parsing, UDP/TCP services, and upstream queries                                    |
-| [![DoT](<https://img.shields.io/badge/DoT-DNS%20over%20TLS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc7858)                                                    | Encrypted upstream DNS transport over TLS                                                                        |
-| [![DoH](<https://img.shields.io/badge/DoH-DNS%20over%20HTTPS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc8484)                                                  | Upstream DNS transport over HTTPS                                                                                |
-| [![OpenWrt](https://img.shields.io/badge/OpenWrt-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/)                                                           | Target platform providing the router OS, packages, and service management                                          |
-| [![APK](<https://img.shields.io/badge/APK-OpenWrt%20Packages-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/additional-software/apk)       | Package format used by OpenWrt 25.12 and later for distributing the backend, LuCI app, and Simplified Chinese translations |
-| [![OpenWrt SDK](<https://img.shields.io/badge/OpenWrt%20SDK-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/toolchain/using_the_sdk)   | Cross-compilation and packaging toolchain for building APK packages on Linux x86_64                              |
-| [![UCI](<https://img.shields.io/badge/UCI-OpenWrt%20Config-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/uci)                 | OpenWrt unified configuration interface for ports, upstreams, domain lists, and rules                             |
-| [![dnsmasq](<https://img.shields.io/badge/dnsmasq-DNS%20Forwarder-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/dhcp)         | Optional DNS forwarding integration; dnsmasq can forward queries to updns                                         |
-| [![procd](<https://img.shields.io/badge/procd-init%20%26%20process-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/procd-init-scripts) | OpenWrt process manager for service start/stop, persistence, and log collection                                   |
-| [![nftables](https://img.shields.io/badge/nftables-Netfilter-0F4C81)](https://netfilter.org/projects/nftables/)                                                        | Optional Linux firewall integration; writes resolved addresses to nft sets for routing or filtering              |
-| [![LuCI](<https://img.shields.io/badge/LuCI-Web%20UI-00B5E2?logo=openwrt&logoColor=white>)](https://github.com/openwrt/luci)                                           | OpenWrt web management framework providing the updns configuration page and Simplified Chinese translations       |
-| [![rpcd / ubus](<https://img.shields.io/badge/rpcd%20%2F%20ubus-OpenWrt%20RPC-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/techref/ubus)            | RPC interface between LuCI and OpenWrt for runtime status and required files                                      |
-| [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)                     | LuCI view logic for rule editing, dynamic selectors, and runtime status                                           |
-| [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | Internationalization format for maintaining the Simplified Chinese UI                                             |
-| [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | Source hosting and version control                                                                                |
-| [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD automation that deploys code changes to the production server                                               |
-| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0                                                                                        |
-
 ## 🚀 Workflow
 
-```mermaid
-graph TD
-    A([Client])
-    B([updns])
-    C{Rule Matching}
-    D([Local Data / Cache / Upstream DNS])
-    E([nftset · Optional])
-    F([Return Response])
-
-    A --> B --> C --> D --> E --> F
-
-    style A fill:#E8F0FE,stroke:#4285F4,color:#174EA6
-    style B fill:#2459A2,stroke:#174078,color:#FFFFFF
-    style C fill:#FFF3CD,stroke:#E5A000,color:#805B00
-    style D fill:#E6F4EA,stroke:#34A853,color:#137333
-    style E fill:#F3E8FF,stroke:#A855F7,color:#6B21A8
-    style F fill:#E0F2FE,stroke:#0EA5E9,color:#075985
-```
-
-`updns` processes DNS requests according to **domain matching rules**, prioritizing **blocking rules**, then querying local `Hosts` and `DHCP` data and valid cache entries, and finally deciding whether to forward the request to **upstream DNS**. Resolution results can optionally update the corresponding `nftables` sets through `nftset`, and the DNS response is ultimately returned to the client.
+`updns` processes DNS requests according to **domain matching rules**, prioritizing **blocking rules**, then querying local `Hosts` and `DHCP` data and valid cache entries, and finally deciding whether to forward the request to **upstream DNS**. Resolution results can optionally update the corresponding `nftables` sets through `nftset`.
 
 **Resolution fallback**: If no rule matches and no fallback rule is configured, `updns` uses the entire **upstream DNS list** for resolution.
 
@@ -116,11 +74,7 @@ OpenWrt → ~ # updns status
 │  _dns.resolver.arpa.                            SVCB             1489  ││
 │  example.com.                                   AAAA             1484  ││
 │  imap.mail-aipo.apple-dns.cn.                   A                1439  ││
-│  stock.xueqiu.com.                              A                1439  ││
-│  account.xiaomi.com.                            A                1421  ││
 │  update.code.visualstudio.com.                  A                1414  ││
-│  connectivity-check.ubuntu.com.                 A                1413  ││
-│  connectivity-check.ubuntu.com.                 AAAA             1412  ││
 │  update.code.visualstudio.com.                  HTTPS            1405  ││
 │  update.code.visualstudio.com.                  AAAA             1395  ││
 │  otheve.beacon.qq.com.                          A                1308  ││
@@ -129,10 +83,7 @@ OpenWrt → ~ # updns status
 │  h.trace.qq.com.                                AAAA             1284  ││
 │  imap.gmail.com.                                A                1259  ││
 │  main.vscode-cdn.net.                           HTTPS            1257  ││
-│  www.mem.gov.cn.                                A                1252  ││
-│  www.mem.gov.cn.                                AAAA             1252  ││
 │  apple.com.                                     A                1217  ││
-│  zdscxx.moa.gov.cn.                             A                1191  ││
 ╰─────────────────────────────────────────────────────────────────────────╯
 q quit | Wheel/↑↓ PgUp/PgDn | 2048 entries | 1s
 ```
@@ -211,6 +162,30 @@ Do not use `--allow-untrusted` to install packages from the feed, as this could 
 ## 📖 Detailed Documentation
 
 See [docs/GUIDE.en.md](./docs/GUIDE.en.md) for complete feature descriptions, build and installation instructions, configuration, CLI usage, and development guidance.
+
+## 🧩 Tech Stack
+
+| Technology                                                                                                                                                            | Purpose                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](https://go.dev/)                                                                               | Backend language that compiles to a single executable implementing DNS services, rule matching, and caching     |
+| [![miekg/dns](https://img.shields.io/badge/miekg%2Fdns-00ADD8?logo=go&logoColor=white)](https://github.com/miekg/dns)                                                  | Go DNS library for DNS message parsing, UDP/TCP services, and upstream queries                                    |
+| [![DoT](<https://img.shields.io/badge/DoT-DNS%20over%20TLS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc7858)                                                    | Encrypted upstream DNS transport over TLS                                                                        |
+| [![DoH](<https://img.shields.io/badge/DoH-DNS%20over%20HTTPS-4285F4>)](https://datatracker.ietf.org/doc/html/rfc8484)                                                  | Upstream DNS transport over HTTPS                                                                                |
+| [![OpenWrt](https://img.shields.io/badge/OpenWrt-00B5E2?logo=openwrt&logoColor=white)](https://openwrt.org/)                                                           | Target platform providing the router OS, packages, and service management                                          |
+| [![APK](<https://img.shields.io/badge/APK-OpenWrt%20Packages-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/additional-software/apk)       | Package format used by OpenWrt 25.12 and later for distributing the backend, LuCI app, and Simplified Chinese translations |
+| [![OpenWrt SDK](<https://img.shields.io/badge/OpenWrt%20SDK-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/toolchain/using_the_sdk)   | Cross-compilation and packaging toolchain for building APK packages on Linux x86_64                              |
+| [![UCI](<https://img.shields.io/badge/UCI-OpenWrt%20Config-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/uci)                 | OpenWrt unified configuration interface for ports, upstreams, domain lists, and rules                             |
+| [![dnsmasq](<https://img.shields.io/badge/dnsmasq-DNS%20Forwarder-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-user/base-system/dhcp)         | Optional DNS forwarding integration; dnsmasq can forward queries to updns                                         |
+| [![procd](<https://img.shields.io/badge/procd-init%20%26%20process-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/guide-developer/procd-init-scripts) | OpenWrt process manager for service start/stop, persistence, and log collection                                   |
+| [![nftables](https://img.shields.io/badge/nftables-Netfilter-0F4C81)](https://netfilter.org/projects/nftables/)                                                        | Optional Linux firewall integration; writes resolved addresses to nft sets for routing or filtering              |
+| [![LuCI](<https://img.shields.io/badge/LuCI-Web%20UI-00B5E2?logo=openwrt&logoColor=white>)](https://github.com/openwrt/luci)                                           | OpenWrt web management framework providing the updns configuration page and Simplified Chinese translations       |
+| [![rpcd / ubus](<https://img.shields.io/badge/rpcd%20%2F%20ubus-OpenWrt%20RPC-00B5E2?logo=openwrt&logoColor=white>)](https://openwrt.org/docs/techref/ubus)            | RPC interface between LuCI and OpenWrt for runtime status and required files                                      |
+| [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)                     | LuCI view logic for rule editing, dynamic selectors, and runtime status                                           |
+| [![gettext](https://img.shields.io/badge/gettext-PO-A42E2B?logo=gnu&logoColor=white)](https://www.gnu.org/software/gettext/)                                           | Internationalization format for maintaining the Simplified Chinese UI                                             |
+| [![GitHub](https://img.shields.io/badge/GitHub-181717?logo=github&logoColor=white)](https://github.com/)                                                               | Source hosting and version control                                                                                |
+| [![GitHub Actions](<https://img.shields.io/badge/GitHub%20Actions-2088FF?logo=githubactions&logoColor=white>)](https://docs.github.com/en/actions)                     | CI/CD automation that deploys code changes to the production server                                               |
+| [![MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](./LICENSE)                                                                                          | Mozilla Public License 2.0                                                                                        |
+
 
 ## 📚 Official Documentation
 
